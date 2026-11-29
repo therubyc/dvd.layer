@@ -54,6 +54,10 @@ target. DEPTH on the top bar scales all links, and a fill pushes them further.
 and hovering a source draws a cable to the values it moves. All rates sync to
 the host tempo.
 
+## New in 0.2.3
+
+- Projects from 0.1.3: DEPTH past 70 no longer cracks their discs (0.1.3 did not), so they also sound the same with DEPTH high. Loading a preset turns the cracks back on.
+
 ## New in 0.2.2
 
 - **Projects from 0.1.3 and older sound exactly as before.** 0.1.4 gave the link numbers of ×, AND and XOR to the new audio links, so old links changed their sound. They now load as MULT, AND and XOR, the value links of 0.1.3 (checked sample for sample against 0.1.3, 0.1.5 and 0.2.0 states).

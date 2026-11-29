@@ -328,7 +328,7 @@ impl Engine {
         for (k, c) in s.links[..s.nl].iter().enumerate() {
             self.la[k] = (c.amt * (0.3 + f.depth * 0.9) * if fill { 1.4 } else { 1.0 } * (1.0 + self.crazy)).min(1.0);
         }
-        self.crack = ((f.depth - 0.7) / 0.3).clamp(0.0, 1.0);
+        self.crack = if s.nocrack { 0.0 } else { ((f.depth - 0.7) / 0.3).clamp(0.0, 1.0) };
         self.spb = f.spb as f32;
         let bps = self.sr / BLOCK as f32;
         for i in 0..s.n {

@@ -14,7 +14,7 @@ fn render(s: &State) -> Vec<f32> {
     for i in 0..n {
         let beat = i as f64 / spb;
         let x = dvd_layer::demo_beat(beat, 120.0, sr);
-        let f = Frame { beat, spb, depth: 0.55, resp_b: false, fill_hold: false, mx: std::env::var("MX").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3), my: std::env::var("MY").ok().and_then(|v| v.parse().ok()).unwrap_or(0.7) };
+        let f = Frame { beat, spb, depth: std::env::var("DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.55), resp_b: std::env::var("RB").is_ok(), fill_hold: std::env::var("FILL").is_ok(), mx: std::env::var("MX").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3), my: std::env::var("MY").ok().and_then(|v| v.parse().ok()).unwrap_or(0.7) };
         let y = e.tick(x, &f, beat);
         v.push(y[0]); v.push(y[1]);
     }

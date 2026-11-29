@@ -403,6 +403,9 @@ pub struct State {
     /// 0 PARALLEL, 1 SERIAL, 2 RING, 3 BANDS, 4 SWITCH
     #[serde(default)]
     pub route: u8,
+    /// a project from 0.1.3 or older: DEPTH past 70 does not crack the discs (they did not then)
+    #[serde(default)]
+    pub nocrack: bool,
     #[serde(default = "Morph::from013")]
     pub morph: Morph,
     #[serde(default = "DiscP::old")]
@@ -436,6 +439,7 @@ impl Default for State {
             view: 1,
             sel: 0,
             route: 0,
+            nocrack: false,
             morph: Morph::default(),
             disc: DiscP::old(),
             dpre: 0,
@@ -737,6 +741,7 @@ impl State {
     pub fn build_preset(&mut self, i: usize) {
         let i = i.min(PRESETS.len() - 1);
         let pr = &PRESETS[i];
+        self.nocrack = false;
         self.layers.clear();
         self.links.clear();
         self.nid = 1;
@@ -980,6 +985,7 @@ impl State {
         // 0.1.3 and older: × AND XOR moved values; 0.1.4 gave those numbers to audio ops
         if self.morph.shape == 254 {
             self.morph.shape = 255;
+            self.nocrack = true;
             for c in self.links.iter_mut() {
                 if (1..=3).contains(&c.op) {
                     c.op += NOPS - 1;
@@ -1025,6 +1031,7 @@ pub struct Snap {
     pub ms: Mods,
     pub sel: u32,
     pub ver: u64,
+    pub nocrack: bool,
     pub route: u8,
     pub mbars: u8,
     pub mpath: [[f32; 2]; MPN],
@@ -1046,6 +1053,7 @@ impl Default for Snap {
             sel: 0,
             ver: 0,
             route: 0,
+            nocrack: false,
             mbars: 0,
             mpath: [[0.5; 2]; MPN],
             disc: DiscP::old(),
@@ -1067,6 +1075,7 @@ impl Snap {
         self.sel = s.sel;
         self.ver = s.ver;
         self.route = s.route;
+        self.nocrack = s.nocrack;
         self.mbars = s.morph.bars;
         self.disc = s.disc;
         for (d, p) in self.mpath.iter_mut().zip(s.morph.path.iter()) {
