@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build dvd.layer for Windows (VST3 + CLAP) and put the zips where David gets them.
 #   ./release.sh            build, package, copy to the project folder
+#   ./release.sh --next     also build "dvd.layer next" (own name and IDs, installs next to dvd.layer)
 #   ./release.sh --shots    also take fresh screenshots (needs the Xorg dummy, see README)
 # The version comes from Cargo.toml.
 set -euo pipefail
@@ -19,6 +20,7 @@ for f in target/bundled/dvd.layer.clap target/bundled/dvd.layer.vst3/Contents/x8
   file "$f" | grep -q "PE32+" || { echo "not a Windows DLL: $f"; exit 1; }
 done
 
+if [[ " $* " == *" --next "* ]]; then
 echo "== Windows bundle, parallel build (dvd.layer next: own name and IDs)"
 NX="$PKG/$NAME-next-windows"
 mkdir -p "$NX"
@@ -33,6 +35,7 @@ cp README.md LICENSE installer/INSTALL.txt "$NX/"
 rm -rf target/bundled; mkdir -p target/bundled
 mv "$PKG/keep.vst3" target/bundled/dvd.layer.vst3; mv "$PKG/keep.clap" target/bundled/dvd.layer.clap
 (cd "$PKG" && zip -qr "$NAME-next-windows.zip" "$NAME-next-windows")
+fi
 
 echo "== package"
 mkdir -p "$PKG/$NAME-windows" "$PKG/src/dvd-layer-source"
@@ -43,7 +46,7 @@ cp -r src examples xtask assets installer .cargo Cargo.toml Cargo.lock bundler.t
 [ -f .gitignore ] && cp .gitignore "$PKG/src/dvd-layer-source/"
 (cd "$PKG/src" && zip -qr "../$NAME-source.zip" dvd-layer-source)
 
-if [ "${1:-}" = "--shots" ]; then
+if [[ " $* " == *" --shots "* ]]; then
   echo "== screenshots"
   S="${DVD_SCRATCH:?set DVD_SCRATCH to the folder with nihp/ and xorg.conf}"
   cargo build --release --features standalone,demo --bin dvd_layer_standalone --target-dir target-shot \
@@ -64,7 +67,8 @@ fi
 
 echo "== copy to $OUT"
 mkdir -p "$OUT"
-cp "$PKG/$NAME-windows.zip" "$PKG/$NAME-next-windows.zip" "$PKG/$NAME-source.zip" "$OUT/"
+cp "$PKG/$NAME-windows.zip" "$PKG/$NAME-source.zip" "$OUT/"
+[ -f "$PKG/$NAME-next-windows.zip" ] && cp "$PKG/$NAME-next-windows.zip" "$OUT/"
 ls -la "$OUT/$NAME-windows.zip" "$OUT/$NAME-source.zip"
 rm -rf "$PKG"
 echo "== done: $NAME"
