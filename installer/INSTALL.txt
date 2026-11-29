@@ -1,0 +1,29 @@
+dvd.layer: install
+=================
+
+WINDOWS
+  1. Unzip the whole folder.
+  2. Double click install-windows.bat and allow administrator rights.
+     (If Windows says "Windows protected your PC": More info > Run anyway.)
+  3. Restart your DAW or rescan plugins.
+  By hand: copy dvd.layer.vst3 to C:\Program Files\Common Files\VST3
+           and dvd.layer.clap to C:\Program Files\Common Files\CLAP
+
+MAC
+  1. Unzip the whole folder.
+  2. Right click install-mac.command > Open > Open.
+     (Only the first time. A plain double click gets blocked by macOS
+      because the plugin is not registered with Apple.)
+  3. Restart your DAW or rescan plugins.
+  By hand: copy dvd.layer.vst3 to ~/Library/Audio/Plug-Ins/VST3
+           and dvd.layer.clap to ~/Library/Audio/Plug-Ins/CLAP, then in Terminal:
+           xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/dvd.layer.vst3 ~/Library/Audio/Plug-Ins/CLAP/dvd.layer.clap
+
+---
+
+DEUTSCH
+  Windows: Ordner ganz entpacken, install-windows.bat doppelklicken,
+           Adminrechte erlauben ("Weitere Informationen > Trotzdem ausführen").
+  Mac:     Ordner ganz entpacken, install-mac.command mit Rechtsklick > Öffnen > Öffnen
+           (nur beim ersten Mal nötig).
+  Danach die DAW neu starten oder die Plugins neu scannen.

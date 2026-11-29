@@ -1,0 +1,151 @@
+# dvd.layer
+
+A delay toy made of stacked layers. Each layer is one effect (delay, filter,
+spectral delay, pitch loop, glitch, burn, phase). Layers stack on top of each
+other in up to three parallel stacks, and their output levels interfere with
+each other like Permut8 bit operations. Every bar can play the A or the B side
+of the sound (call and response), and a fill breaks things up at the end of a
+phrase.
+
+Part of the DVD release. Sister of dvd.fx, dvd.read and dvd.vox. Rust +
+[nih-plug](https://github.com/robbert-vdh/nih-plug). Formats: VST3 and CLAP,
+Windows x64 (Linux/macOS build from source). No latency except SMEAR (spectral,
+about 23 ms at 44.1 kHz, not reported to the host).
+
+## Layers
+
+| Layer | Modes | Values | What it is |
+|---|---|---|---|
+| DISC | CLEAN, DIGI, DIRTY, SEEK | TIME, FEEDBACK, WOBBLE, WEAR, SPREAD, TONE | the delay. synced or free time, SEEK glides to new times |
+| PIT | LP, BP, COMB, HOLLOW | FREQ, RES, DEPTH, DRIFT, DRIVE, MIX | multimode filter, envelope depth, slow drift |
+| SMEAR | BINS, BLUR, SHIFT | TILT, SPREAD, FREEZE, FEEDBACK, BINS, SHIFT | spectral delay: every band arrives at its own time |
+| LOOP | UP, DOWN, OTP, STEP | PITCH, LENGTH, JITTER, DIR, FADE, GRAIN | grabs a beat-locked slice and re-reads it pitched |
+| SCRAMBLE | STUTTER, SWAP, XOR, HOLD | SLICE, CHANCE, REPEATS, SPREAD, PITCH, GATE | beat slices repeat, swap, xor into each other or hold |
+| BURN | FOLD, 1-BIT, SP, CLIP | DRIVE, BITS, RATE, NOISE, TONE, MIX | overburned data: fold, 1-bit, sampler grit, clip |
+| PHASE | PHASER, FLANGE, BARBER, WOBBLE | RATE, DEPTH, STAGES, FEEDBACK, SPREAD, CENTER | phaser and flanger, barber pole never stops rising |
+
+Every layer has an A and a B side: its own mode and six values for each.
+
+**The DISC rule.** Layers inside a stack run bottom to top. A DISC layer puts
+everything stacked above it inside its echo loop, so every repeat goes through
+those layers again (a PIT above a DISC makes each repeat darker, a LOOP above
+it makes each repeat climb). Stacks run in parallel and are mixed at the end.
+
+**Interference.** A link takes the output level of one layer and changes a value
+of another one, like Permut8:
+
+| Op | What happens |
+|---|---|
+| `+` | the louder the source, the higher the value |
+| `×` | the source scales the value: quiet pulls it down, loud pushes it up |
+| `AND` | value and level as 4-bit numbers: only bits that are on in both stay (the value gets holes) |
+| `XOR` | wherever the source has a bit on, that bit of the value flips (the value jumps around) |
+
+The INTERFERENCE strip shows each link live: the source LEVEL, the value, and the
+RESULT (as bars for + and ×, as four bits for AND and XOR), plus one sentence that
+says what is happening. In the overview every link is a thick cable with packets
+running from source to target and a tag like `XOR TIME`; click a tag to open the
+target. DEPTH on the top bar scales all links, and a fill pushes them further.
+
+**Mods.** Each value can take one source: LFO 1, LFO 2, STEP (16 steps), FOLLOW
+(input envelope) or DICE (random per beat). Click a matrix cell to cycle
+50% / 100% / -50% / off. The LINKS row of the matrix adds a link to that value
+(+, then ×, AND, XOR, off). Every display says what moves it (`LFO1`, `L3 XOR`),
+and hovering a source draws a cable to the values it moves. All rates sync to
+the host tempo.
+
+## New in 0.2.2
+
+- **Projects from 0.1.3 and older sound exactly as before.** 0.1.4 gave the link numbers of ×, AND and XOR to the new audio links, so old links changed their sound. They now load as MULT, AND and XOR, the value links of 0.1.3 (checked sample for sample against 0.1.3, 0.1.5 and 0.2.0 states).
+- An old DISC layer (from before 0.2) shows its old modes CLEAN, DIGI, DIRTY, SEEK again.
+- **dvd.layer next**: a second Windows zip with its own name and plugin IDs. It installs next to the normal dvd.layer, so an older version can stay in your projects.
+
+## New in 0.2.1
+
+The spiral is now the DISC layer: every DISC in the stacks runs the new disc with three lasers, and
+whatever is stacked above it sits inside its echo loop. Its mode is the disc type. TIME is the turn length.
+ADVANCED (in the DISC title band) opens the disc full size: the disc reacts to every setting
+(AGE crumbles the outer windings, WOW makes it wobble, TONE is the shine, SWING moves the lasers,
+every laser leaves its own trace on the track), and all controls are instrument displays you drag,
+with the number and a meter for how hard it is set. Hover a control and its part of the disc lights up red.
+Sessions from 0.1.x keep the old delay.
+
+## New in 0.2.0 (preview)
+
+THE DISC: the delay is now a spinning disc with a spiral track, on its own page (DISC | LAYERS tabs).
+What you play is burned on the inside and wanders outward one winding per turn (one repeat).
+Three lasers sit on the track; every echo that passes one is read and changed:
+CLEAN, WORN, SCRATCH (sticks at one spot of the turn), PITCH (an interval per pass), REVERSE, SMEAR.
+Disc types CD-R, DVD, MINIDISC, SCRATCHED, BURNT decide how a turn ages the echo (AGE, WOW, TONE).
+GROOVE: SWING, FEEL (early/late per turn, it adds up), L/R (SAME, PING, OFFSET, 3/4).
+10 disc presets. The layers still play, before the disc. Sessions from 0.1.x load with the disc off.
+
+## New in 0.1.5
+
+- **Interference, more musical.** FOLLOW (bends a value), RING (ring mod), DUCK (sidechain pump), BITS (a crush that breathes with the source), BEND (the source's swells bend the pitch like slow tape), VOCODE (the source's sound colour printed onto the target, 8 bands), CATCH (on every hit of the source the target sticks and stutters in time). AND / XOR are gone (BITS replaces them).
+- **MORPH is visible:** values the pad moves carry a red MORPH tag, the pad says ON / OFF and snaps to the middle.
+
+## New in 0.1.4
+
+- **Interference works on the audio.** FOLLOW (the old +) still bends a value by loudness. RING: the source becomes the carrier of a ring mod. AND / XOR: the 16 bits of both signals are combined, sample by sample (gated crunch / digital noise that follows the source). READ: the source audio moves where the target's laser reads (scratches, pitch warble, Permut8 style).
+- **ROUTE** in the overview title: PARALLEL, SERIAL (1 → 2 → 3), RING (serial, the end feeds the start an 1/8 later), BANDS (low / mid / high per stack), SWITCH (the input jumps to the next stack every beat, tails ring on).
+- **MIX** knob and **BYPASS** (host bypass, glides) at the right of the overview.
+- **DEPTH past 70 breaks the discs**: they stick, skip back and drop out (crossfaded), and you see cracks and missing pieces.
+- **ARRANGE**: the top bar shows the next eight bars, A / B per bar and the fills as red tails. Click it for the big schematic, the A / B forms and when fills come.
+- **MORPH** pad: the middle is your sound, three random corners and a CRAZY corner. Your moves are recorded all the time; 2 BAR / 4 BAR loops them, SHAPE runs a circle, eight, zigzag or random walk. ⚄ CORNERS rolls new corners. Morph X / Y are automatable.
+- **EDIT MODS** opens the mod sources big: LFO shapes, rate and phase, 16 paintable steps with LENGTH, FOLLOW sensitivity and fall, DICE rate and glide.
+
+## New in 0.1.3
+
+- The row under the overview has three boxes: LAYER (each type as a tiny display),
+  MODE (a disc changer: the chosen mode's disc pops up and spins) and INTERFERENCE.
+- INTERFERENCE shows the links of this disc in one line each; click it for the
+  detail view: all discs side by side with numbered arcs, and one lane per link
+  over a bar (source loudness, the value you set, what it becomes, the bits for
+  AND / XOR or the push for + / ×), the operation big, amount to drag.
+- Mods like Serum: drag a source's grip onto a value; the red range under the
+  display is the amount (drag it, also negative). Chips next to each source show
+  where it goes: drag = amount, double click = remove.
+- RE-BURN A / B have a burning-disc symbol (A the whole disc, B the outer ring).
+
+## New in 0.1.1
+
+- Clicks fixed: the delay's soft clipper jumped at 0.6 (CLEAN, DIGI, SEEK and the
+  phaser feedback), DIGI time changes now crossfade instead of a fast glide,
+  CLEAN crossfades big time jumps, SCRAMBLE slices fade at their edges, flanger
+  voices and phaser stages morph instead of switching, mod and link steps glide
+  over about 3 ms. `cargo run --release --example clicks` measures all of it.
+- Big LAYER and MODE tiles, the mode icon next to the type name.
+- Interference and mods made readable (see above).
+
+## The window
+
+640x410 pixel grid at 2x, Debian-installer colours, like the other dvd plugins.
+
+- Top bar: presets (16, in 5 groups), A / B and the bar pattern (which bar plays
+  which side), RE-BURN A or B (new random values for the selected layer), FILL
+  (hold or every 1/2/4/8 bars), DEPTH.
+- Stage: the stacks. Click a layer to select it, × removes it, the ghosts add
+  one. Arcs are interference links.
+- Big disc: the selected layer, seen from the side, close up or from the top.
+- Settings: the real waveform of one bar going in and out of the selected layer,
+  the red band is what the layer changes. Six displays, drag up/down (shift =
+  fine, double click = middle). Click TIME on DISC to switch SYNC / MS.
+- Bottom line: what you are hovering.
+
+Host parameters: Depth, Response B, Fill (hold), Mix, Gain. The layers and links
+are saved with the project.
+
+## Build
+
+    cargo xtask bundle dvd_layer --release                                   # this machine
+    cargo xtask bundle dvd_layer --release --target x86_64-pc-windows-gnu    # Windows from Linux (mingw)
+    ./release.sh                                                             # Windows zips into the project folder
+
+Offline checks: `cargo run --release --example render -- outdir [in.wav]`
+renders all presets for 8 bars (B from bar 5), `--example check` runs every
+layer and mode alone.
+
+## License
+
+GPL-3.0-or-later. Fonts: see FONTS.txt (SIL OFL).

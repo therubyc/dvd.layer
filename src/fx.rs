@@ -1,0 +1,743 @@
+//! One processor per layer. Every processor owns a stereo ring buffer (the
+//! "disc"); DISC reads echoes from it, LOOP and SCRAMBLE re-read the past
+//! from it, PIT uses it as a comb, PHASE as a flanger line. All memory is
+//! allocated up front; changing a layer's type only clears it.
+
+use crate::smear::Smear;
+use crate::state::{div_idx, free_ms, hash, LType, DIVB};
+use std::f32::consts::{PI, TAU};
+
+pub struct Ctx {
+    pub sr: f32,
+    /// position in beats at this sample
+    pub beat: f64,
+    /// samples per beat
+    pub spb: f64,
+    /// seconds since the plugin started (free-running motion)
+    pub t: f64,
+}
+
+pub struct Ring {
+    b: Vec<[f32; 2]>,
+    mask: usize,
+    /// samples written so far (absolute write position)
+    pub wc: u64,
+}
+
+impl Ring {
+    pub fn new(len: usize) -> Self {
+        let n = len.next_power_of_two();
+        Ring { b: vec![[0.0; 2]; n], mask: n - 1, wc: 0 }
+    }
+    pub fn len(&self) -> usize {
+        self.b.len()
+    }
+    pub fn clear(&mut self) {
+        self.b.iter_mut().for_each(|v| *v = [0.0; 2]);
+    }
+    #[inline]
+    pub fn push(&mut self, x: [f32; 2]) {
+        let i = (self.wc as usize) & self.mask;
+        self.b[i] = x;
+        self.wc += 1;
+    }
+    #[inline]
+    fn at(&self, i: i64) -> [f32; 2] {
+        self.b[(i as usize) & self.mask]
+    }
+    /// one channel `d` samples back (fractional, cubic)
+    #[inline]
+    pub fn tap(&self, d: f32, ch: usize) -> f32 {
+        let d = d.clamp(1.0, (self.b.len() - 4) as f32);
+        let p = self.wc as f64 - d as f64;
+        self.abs_ch(p, ch)
+    }
+    #[inline]
+    pub fn abs_ch(&self, p: f64, ch: usize) -> f32 {
+        let i = p.floor() as i64;
+        let f = (p - i as f64) as f32;
+        let (y0, y1, y2, y3) = (self.at(i - 1)[ch], self.at(i)[ch], self.at(i + 1)[ch], self.at(i + 2)[ch]);
+        let c1 = 0.5 * (y2 - y0);
+        let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+        let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+        ((c3 * f + c2) * f + c1) * f + y1
+    }
+    #[inline]
+    pub fn abs(&self, p: f64) -> [f32; 2] {
+        // never read what has not been written yet
+        let p = p.min(self.wc as f64 - 3.0).max(self.wc as f64 - (self.b.len() - 4) as f64);
+        [self.abs_ch(p, 0), self.abs_ch(p, 1)]
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Svf {
+    a: f32,
+    b: f32,
+}
+
+impl Svf {
+    /// returns (low, band, high)
+    #[inline]
+    fn run(&mut self, x: f32, g: f32, k: f32) -> (f32, f32, f32) {
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
+        let v3 = x - self.b;
+        let v1 = a1 * self.a + a2 * v3;
+        let v2 = self.b + a2 * self.a + a3 * v3;
+        self.a = 2.0 * v1 - self.a;
+        self.b = 2.0 * v2 - self.b;
+        (v2, v1, x - k * v1 - v2)
+    }
+}
+
+#[inline]
+fn ap_coef(f: f32, sr: f32) -> f32 {
+    let t = (PI * (f / sr).clamp(0.0001, 0.49)).tan();
+    (t - 1.0) / (t + 1.0)
+}
+
+#[inline]
+fn onepole(f: f32, sr: f32) -> f32 {
+    1.0 - (-TAU * (f / sr).min(0.49)).exp()
+}
+
+#[inline]
+fn sat(x: f32) -> f32 {
+    // linear up to 0.6, then a soft knee that meets it with the same value and
+    // slope (the old version jumped from 0.6 to tanh(0.6) there: a click)
+    let a = x.abs();
+    if a < 0.6 {
+        x
+    } else {
+        x.signum() * (0.6 + 0.4 * ((a - 0.6) / 0.4).tanh())
+    }
+}
+
+#[inline]
+fn q16(x: f32) -> i32 {
+    (x.clamp(-1.0, 1.0) * 32767.0) as i32
+}
+
+const AP_N: usize = 36;
+
+pub struct Proc {
+    pub ty: LType,
+    pub id: u32,
+    pub ring: Ring,
+    sr: f32,
+    noise: u32,
+    // envelope of the input and of the output (the output one drives interference)
+    env_in: f32,
+    pub env_out: f32,
+    // DISC
+    dtime: f32,
+    /// DIGI: the time it is fading away from, and how far the fade is (1 = done)
+    dold: f32,
+    dxf: f32,
+    wear_g: f32,
+    wear_chunk: i64,
+    fb_lp: [f32; 2],
+    fb_hp: [f32; 2],
+    digi: [f32; 2],
+    digi_lp: [f32; 2],
+    digi_ph: f32,
+    // PIT
+    svf: [Svf; 2],
+    drift: f32,
+    drift_tg: f32,
+    drift_n: i64,
+    comb_lp: [f32; 2],
+    // PIT HOLLOW / PHASE
+    ap: [[f32; AP_N]; 2],
+    apfb: [f32; 2],
+    lfo: f64,
+    lfo_b: f64,
+    // LOOP
+    seg: i64,
+    seg_t: f64,
+    seg_len: f64,
+    pos: f64,
+    rate: f64,
+    rev: bool,
+    gr: f32,
+    // SCRAMBLE
+    sl: i64,
+    sl_t: f64,
+    sw: bool,
+    src0: f64,
+    chunk: f64,
+    srate: f64,
+    gate: bool,
+    mixsw: f32,
+    sl_age: f64,
+    slb: f64,
+    gate_g: f32,
+    // BURN
+    hold: [f32; 2],
+    hph: f32,
+    tone: [[f32; 2]; 2],
+    pub smear: Box<Smear>,
+}
+
+impl Proc {
+    pub fn new(sr: f32) -> Self {
+        Proc {
+            ty: LType::Disc,
+            id: 0,
+            ring: Ring::new((sr * 5.0) as usize),
+            sr,
+            noise: 0x1234_5678,
+            env_in: 0.0,
+            env_out: 0.0,
+            dtime: 0.0,
+            dold: 0.0,
+            dxf: 1.0,
+            wear_g: 1.0,
+            wear_chunk: -1,
+            fb_lp: [0.0; 2],
+            fb_hp: [0.0; 2],
+            digi: [0.0; 2],
+            digi_lp: [0.0; 2],
+            digi_ph: 0.0,
+            svf: [Svf::default(); 2],
+            drift: 0.0,
+            drift_tg: 0.0,
+            drift_n: -1,
+            comb_lp: [0.0; 2],
+            ap: [[0.0; AP_N]; 2],
+            apfb: [0.0; 2],
+            lfo: 0.0,
+            lfo_b: 0.0,
+            seg: i64::MIN,
+            seg_t: 0.0,
+            seg_len: 1.0,
+            pos: 0.0,
+            rate: 1.0,
+            rev: false,
+            gr: 1.0,
+            sl: i64::MIN,
+            sl_t: 0.0,
+            sw: false,
+            src0: 0.0,
+            chunk: 1.0,
+            srate: 1.0,
+            gate: false,
+            mixsw: 0.0,
+            sl_age: 0.0,
+            slb: 0.0,
+            gate_g: 1.0,
+            hold: [0.0; 2],
+            hph: 0.0,
+            tone: [[0.0; 2]; 2],
+            smear: Box::new(Smear::new()),
+        }
+    }
+
+    /// a fresh disc for a layer (no allocation)
+    pub fn reset(&mut self, ty: LType, id: u32, seed: u32) {
+        self.ty = ty;
+        self.id = id;
+        self.ring.clear();
+        self.noise = 0x1234_5678 ^ seed.wrapping_mul(2654435761);
+        self.env_in = 0.0;
+        self.env_out = 0.0;
+        self.dtime = 0.0;
+        self.dxf = 1.0;
+        self.wear_g = 1.0;
+        self.fb_lp = [0.0; 2];
+        self.fb_hp = [0.0; 2];
+        self.digi = [0.0; 2];
+        self.digi_lp = [0.0; 2];
+        self.svf = [Svf::default(); 2];
+        self.comb_lp = [0.0; 2];
+        self.ap = [[0.0; AP_N]; 2];
+        self.apfb = [0.0; 2];
+        self.seg = i64::MIN;
+        self.sl = i64::MIN;
+        self.slb = 0.0;
+        self.sw = false;
+        self.mixsw = 0.0;
+        self.gate_g = 1.0;
+        self.hold = [0.0; 2];
+        self.tone = [[0.0; 2]; 2];
+        if ty == LType::Smear {
+            self.smear.reset(seed);
+        }
+    }
+
+    #[inline]
+    fn rnd(&mut self) -> f32 {
+        self.noise ^= self.noise << 13;
+        self.noise ^= self.noise >> 17;
+        self.noise ^= self.noise << 5;
+        self.noise as f32 / 4294967296.0
+    }
+
+    #[inline]
+    fn follow_in(&mut self, x: [f32; 2]) -> f32 {
+        let a = x[0].abs().max(x[1].abs());
+        let c = if a > self.env_in { 0.02 } else { 0.0004 };
+        self.env_in += (a - self.env_in) * c * (48000.0 / self.sr);
+        self.env_in
+    }
+
+    #[inline]
+    pub fn follow_out(&mut self, y: [f32; 2]) {
+        let a = y[0].abs().max(y[1].abs());
+        let c = if a > self.env_out { 0.01 } else { 0.0003 };
+        self.env_out += (a - self.env_out) * c * (48000.0 / self.sr);
+    }
+
+    /// 0..1 loudness of this layer's output (what other layers read)
+    pub fn level(&self) -> f32 {
+        (self.env_out * 2.5).clamp(0.0, 1.0)
+    }
+
+    // ------------------------------------------------------------ DISC
+
+    /// the echo the laser reads right now
+    pub fn disc_read(&mut self, e: &[f32; 6], mode: u8, sync: bool, c: &Ctx) -> [f32; 2] {
+        let sr = self.sr;
+        let max = (self.ring.len() - 8) as f32;
+        let target = if sync { (DIVB[div_idx(e[0])] * c.spb) as f32 } else { free_ms(e[0]) * 0.001 * sr };
+        let target = target.clamp(16.0, max * 0.8);
+        if self.dtime <= 0.0 {
+            self.dtime = target;
+        }
+        // CLEAN glides a little, DIRTY drags like tape, SEEK slides (pitch).
+        // DIGI jumps like a digital delay: a short crossfade to the new time,
+        // no pitch sweep (a 10 ms glide used to chirp/click)
+        // CLEAN also jumps when the new time is far away (a glide over a big
+        // distance would read at many times the speed: a zip, not an echo)
+        let jump = mode == 1 || (mode == 0 && (target - self.dtime).abs() > 0.03 * sr);
+        if jump {
+            if self.dxf >= 1.0 && (target - self.dtime).abs() > 4.0 {
+                self.dold = self.dtime;
+                self.dtime = target;
+                self.dxf = 0.0;
+            }
+        } else {
+            let tau = [0.06, 0.01, 0.16, 0.8][mode as usize & 3];
+            self.dtime += (target - self.dtime) / (tau * sr);
+        }
+        let t = c.t as f32;
+        let wob = if mode == 2 { e[2].max(0.15) } else { e[2] };
+        let w = wob * (0.0035 * (TAU * 0.6 * t).sin() + 0.0012 * (TAU * 4.7 * t + 1.3).sin()) * sr;
+        let sp = 1.0 + e[4] * 0.5;
+        let dl = self.dtime + w;
+        let dr = self.dtime * sp + w * 0.8;
+        let mut r = [self.ring.tap(dl, 0), self.ring.tap(dr, 1)];
+        if self.dxf < 1.0 {
+            // equal power fade from the old read point (about 20 ms)
+            let g = self.dxf * std::f32::consts::FRAC_PI_2;
+            let (gn, go) = (g.sin(), g.cos());
+            let o = [self.ring.tap(self.dold + w, 0), self.ring.tap(self.dold * sp + w * 0.8, 1)];
+            r = [r[0] * gn + o[0] * go, r[1] * gn + o[1] * go];
+            self.dxf = (self.dxf + 1.0 / (0.02 * sr)).min(1.0);
+        }
+        // WEAR: the laser loses whole chunks of the repeat
+        let ch = (c.t * 25.0).floor() as i64;
+        if ch != self.wear_chunk {
+            self.wear_chunk = ch;
+            let lose = hash(ch, 5, self.id as i64) < e[3] * 0.35;
+            self.drift_tg = if lose { 0.08 } else { 1.0 };
+        }
+        self.wear_g += (self.drift_tg - self.wear_g) * (1.0 / (0.006 * sr));
+        r[0] *= self.wear_g;
+        r[1] *= self.wear_g;
+        r
+    }
+
+    /// write the next revolution: the input plus the echo that came back
+    /// through everything stacked above
+    pub fn disc_write(&mut self, dry: [f32; 2], w: [f32; 2], e: &[f32; 6], mode: u8) {
+        let sr = self.sr;
+        let fb = e[1] * 1.05;
+        let cross = e[4] * 0.5;
+        let f = [(w[0] * (1.0 - cross) + w[1] * cross) * fb, (w[1] * (1.0 - cross) + w[0] * cross) * fb];
+        let mut fc = 400.0 * 45f32.powf(e[5]);
+        if mode == 2 {
+            fc *= 0.6;
+        }
+        let a = onepole(fc, sr);
+        let hpa = onepole(25.0, sr);
+        let mut x = [0.0; 2];
+        for ch in 0..2 {
+            self.fb_lp[ch] += (f[ch] - self.fb_lp[ch]) * a;
+            self.fb_hp[ch] += (self.fb_lp[ch] - self.fb_hp[ch]) * hpa;
+            x[ch] = dry[ch] + self.fb_lp[ch] - self.fb_hp[ch];
+        }
+        if mode != 1 {
+            // keep the DIGI state where the signal is, so switching to it is smooth
+            self.digi = x;
+            self.digi_lp = x;
+        }
+        match mode {
+            1 => {
+                // DIGI: every repeat is resampled (16 kHz) and requantised (10 bit)
+                // again. dithered, so decaying tails turn to hiss instead of
+                // crackle, and the steps are smoothed (a DAC's output filter)
+                self.digi_ph += 16000.0 / sr;
+                if self.digi_ph >= 1.0 {
+                    self.digi_ph -= 1.0;
+                    let d = self.rnd() - self.rnd();
+                    for ch in 0..2 {
+                        self.digi[ch] = ((x[ch] * 512.0) + d).round() / 512.0;
+                    }
+                }
+                let a = onepole(7000.0, sr);
+                for ch in 0..2 {
+                    self.digi_lp[ch] += (self.digi[ch] - self.digi_lp[ch]) * a;
+                }
+                x = [sat(self.digi_lp[0]), sat(self.digi_lp[1])];
+            }
+            2 => {
+                let h = (self.rnd() - 0.5) * e[3] * 0.006;
+                x = [(x[0] * 1.3).tanh() / 1.3 + h, (x[1] * 1.3).tanh() / 1.3 + h];
+            }
+            _ => x = [sat(x[0]), sat(x[1])],
+        }
+        self.ring.push(x);
+    }
+
+    // ------------------------------------------------------------ the rest
+
+    pub fn process(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8, c: &Ctx) -> [f32; 2] {
+        let y = match self.ty {
+            LType::Disc => x, // handled by the stack (it needs the layers above)
+            LType::Pit => self.pit(x, e, mode, c),
+            LType::Smear => {
+                let wet = self.smear.process(x, e, mode);
+                [x[0] + wet[0] * 0.75, x[1] + wet[1] * 0.75]
+            }
+            LType::Loop => self.looper(x, e, mode, c),
+            LType::Scramble => self.scramble(x, e, mode, c),
+            LType::Burn => self.burn(x, e, mode),
+            LType::Phase => self.phase(x, e, mode),
+        };
+        let y = [if y[0].is_finite() { y[0] } else { 0.0 }, if y[1].is_finite() { y[1] } else { 0.0 }];
+        self.follow_out(y);
+        y
+    }
+
+    fn pit(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8, c: &Ctx) -> [f32; 2] {
+        let sr = self.sr;
+        let env = self.follow_in(x);
+        // DRIFT: the filter wanders by itself
+        let n = (c.t * 2.5).floor() as i64;
+        if n != self.drift_n {
+            self.drift_n = n;
+            self.drift_tg = hash(n, 11, self.id as i64) * 2.0 - 1.0;
+        }
+        self.drift += (self.drift_tg - self.drift) * (1.0 / (0.35 * sr));
+        let oct = e[3] * 2.5 * self.drift + e[2] * 5.0 * (env * 3.0).min(1.0);
+        let f = (40.0 * 500f32.powf(e[0]) * 2f32.powf(oct)).clamp(20.0, sr * 0.45);
+        let g = 1.0 + e[4] * 9.0;
+        let gn = g.powf(-0.6);
+        let k = 2.0 - 1.94 * e[1];
+        let gg = (PI * f / sr).tan();
+        let mut out = [0.0; 2];
+        for ch in 0..2 {
+            let xd = (x[ch] * g).tanh() * gn;
+            let wet = match mode {
+                0 => self.svf[ch].run(xd, gg, k).0,
+                1 => self.svf[ch].run(xd, gg, k).1 * k * 1.4,
+                2 => {
+                    let d = (sr / f.min(4000.0)).clamp(2.0, 4000.0);
+                    let y = xd + self.ring.tap(d, ch) * e[1] * 0.95;
+                    self.comb_lp[ch] += (y - self.comb_lp[ch]) * 0.6;
+                    y * (1.0 - e[1] * 0.45)
+                }
+                _ => {
+                    // HOLLOW: the pit is a quarter wave deep, the reflection cancels
+                    let a = ap_coef(f, sr);
+                    let mut v = xd + self.apfb[ch] * e[1] * 0.6;
+                    for s in 0..4 {
+                        let st = &mut self.ap[ch][s];
+                        let y = a * v + *st;
+                        *st = v - a * y;
+                        v = y;
+                    }
+                    self.apfb[ch] = v;
+                    (xd + v) * 0.5
+                }
+            };
+            out[ch] = x[ch] * (1.0 - e[5]) + wet * e[5];
+        }
+        if mode == 2 {
+            self.ring.push([self.comb_lp[0], self.comb_lp[1]]);
+        }
+        out
+    }
+
+    fn looper(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8, c: &Ctx) -> [f32; 2] {
+        let sr = self.sr as f64;
+        let len_b = 2f64.powi((e[1] * 5.0).round() as i32 - 4);
+        let seg = (c.beat / len_b).floor() as i64;
+        if seg != self.seg {
+            self.seg = seg;
+            let sd = self.id as i64 * 31 + 7;
+            let (h1, h2, h3) = (hash(seg, 3, sd), hash(seg, 4, sd), hash(seg, 5, sd));
+            let semis = match mode {
+                0 => (e[0] * 24.0).round(),
+                1 => -(e[0] * 24.0).round(),
+                2 => ((e[0] - 0.5) * 24.0).round(),
+                _ => {
+                    let cc = [0.0, 1.0, 0.5, -0.5, 0.25, -1.0, 0.75, -0.25][((h3 * 8.0) as usize).min(7)];
+                    (e[0] * 24.0 * cc).round()
+                }
+            };
+            self.rate = 2f64.powf(semis as f64 / 12.0);
+            self.rev = (mode == 2) ^ (h2 < e[3] * 0.8);
+            self.seg_len = (len_b * c.spb).max(64.0);
+            self.seg_t = (c.beat - seg as f64 * len_b) * c.spb;
+            let jit = h1 as f64 * e[2] as f64 * self.seg_len * 2.0;
+            let wc = self.ring.wc as f64;
+            self.pos = if self.rev { wc - jit - 4.0 } else { wc - self.seg_len * self.rate - jit - 4.0 };
+        }
+        let ph = (self.seg_t / self.seg_len).clamp(0.0, 1.0) as f32;
+        let s = self.ring.abs(self.pos);
+        self.pos += if self.rev { -self.rate } else { self.rate };
+        let fs = 0.002 * sr;
+        let edge = (self.seg_t / fs).min((self.seg_len - self.seg_t) / fs).clamp(0.0, 1.0) as f32;
+        self.seg_t += 1.0;
+        let fade = 1.0 - e[4] * 0.85 * ph;
+        let pieces = 2.0 + (e[5] * 14.0).floor();
+        let gt = if e[5] >= 0.08 && ((ph * pieces).floor() as i32) % 2 == 1 { 0.15 } else { 1.0 };
+        self.gr += (gt - self.gr) * (1.0 / (0.001 * self.sr));
+        self.ring.push(x);
+        let g = fade * edge * self.gr;
+        [s[0] * g, s[1] * g]
+    }
+
+    fn scramble(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8, c: &Ctx) -> [f32; 2] {
+        let sr = self.sr as f64;
+        // SLICE only takes effect at the next slice edge, so a mod or link
+        // moving it never cuts a slice in half
+        let want = [1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125][((e[0] * 5.0).round() as usize).min(5)];
+        if self.slb <= 0.0 {
+            self.slb = want;
+        }
+        let mut slice_b = self.slb;
+        let mut sl = (c.beat / slice_b).floor() as i64;
+        if sl != self.sl && want != slice_b {
+            slice_b = want;
+            self.slb = want;
+            sl = (c.beat / slice_b).floor() as i64;
+        }
+        let slice_s = (slice_b * c.spb).max(64.0);
+        if sl != self.sl {
+            self.sl = sl;
+            let sd = self.id as i64 * 17 + 3;
+            self.sw = hash(sl, 1, sd) < e[1] + 0.1;
+            self.sl_t = (c.beat - sl as f64 * slice_b) * c.spb;
+            self.sl_age = 0.0;
+            let wc = self.ring.wc as f64 - self.sl_t;
+            let back = 1.0 + (hash(sl, 2, sd) * (1.0 + e[3] * 15.0)).floor() as f64;
+            let reps = 1.0 + (e[2] * 3.0).floor() as f64;
+            match mode {
+                0 => {
+                    self.src0 = wc - slice_s;
+                    self.chunk = slice_s / (1.0 + (e[2] * 7.0).floor() as f64);
+                }
+                3 => {
+                    self.src0 = wc - back * slice_s;
+                    self.chunk = (slice_s / 16.0 / (1.0 + e[2] as f64 * 3.0)).max(0.004 * sr);
+                }
+                _ => {
+                    self.src0 = wc - back * slice_s;
+                    self.chunk = slice_s / reps;
+                }
+            }
+            self.srate = 2f64.powf((e[4] as f64 - 0.5) * 2.0);
+            self.gate = hash(sl, 9, sd) < e[5] * 0.5;
+        }
+        // v = the replayed slice (dips to silence between repeats),
+        // g = how much of it replaces the live signal (fades at slice edges,
+        // so leaving or entering a scrambled slice never jumps)
+        let mut v = [0.0f32; 2];
+        let mut g = 0.0f32;
+        if self.sw {
+            let off = (self.sl_t * self.srate) % self.chunk;
+            let fl = 0.003 * sr; // 3 ms edges: crisp, but no click
+            let sm = |w: f64| {
+                let w = w.clamp(0.0, 1.0) as f32;
+                w * w * (3.0 - 2.0 * w)
+            };
+            let w = sm((off / fl).min((self.chunk - off) / fl));
+            // age, not position: a mod or link can move SLICE so a new slice starts midway
+            g = sm((self.sl_age / fl).min((slice_s - self.sl_t) / fl));
+            let s = self.ring.abs(self.src0 + off);
+            v = [s[0] * w, s[1] * w];
+            if mode == 2 {
+                // XOR: the bits of the live sample against the bits of the old one
+                for ch in 0..2 {
+                    let xo = (q16(x[ch]) ^ q16(s[ch])) as f32 / 32768.0;
+                    v[ch] = (s[ch] * 0.3 + xo.clamp(-1.0, 1.0) * 0.7) * w;
+                }
+            }
+        }
+        self.sl_t += 1.0;
+        self.sl_age += 1.0;
+        let k = 1.0 / (0.003 * self.sr);
+        self.mixsw = g;
+        self.gate_g += ((if self.gate { 0.0 } else { 1.0 }) - self.gate_g) * k;
+        self.ring.push(x);
+        [(x[0] * (1.0 - g) + v[0] * g) * self.gate_g, (x[1] * (1.0 - g) + v[1] * g) * self.gate_g]
+    }
+
+    fn burn(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8) -> [f32; 2] {
+        let sr = self.sr;
+        let env = self.follow_in(x);
+        let g = 1.0 + e[0] * 24.0;
+        let comp = 1.0 / (1.0 + e[0] * 0.8);
+        let mut tgt = 400.0 * 110f32.powf(e[2]);
+        if mode == 2 {
+            tgt = tgt.min(26040.0);
+        }
+        self.hph += tgt / sr;
+        let take = self.hph >= 1.0;
+        if take {
+            self.hph -= 1.0;
+        }
+        let lv = if mode == 2 { 2f32.powf(1.0 + e[1] * 11.0) } else { 2f32.powf(1.0 + e[1] * 15.0) } * 0.5;
+        let tone = onepole(300.0 * 60f32.powf(e[4]), sr);
+        let nz = e[3] * 0.25 * (env * 4.0).min(1.0) * (self.rnd() * 2.0 - 1.0) * if self.rnd() < 0.3 { 1.0 } else { 0.2 };
+        let mut out = [0.0; 2];
+        for ch in 0..2 {
+            let xd = x[ch] * g;
+            let mut y = match mode {
+                0 => (xd * 1.2).sin(),
+                1 => {
+                    let s = if xd >= 0.0 { 1.0 } else { -1.0 };
+                    s * (env * 2.5).min(1.0) * 0.8
+                }
+                2 => (xd * 0.7).tanh(),
+                _ => xd.clamp(-0.9, 0.9),
+            } * comp;
+            if mode != 1 {
+                y = (y * lv).round() / lv;
+            }
+            if take || tgt >= sr {
+                self.hold[ch] = y;
+            }
+            let mut v = self.hold[ch] + nz;
+            for st in self.tone[ch].iter_mut() {
+                *st += (v - *st) * tone;
+                v = *st;
+            }
+            out[ch] = x[ch] * (1.0 - e[5]) + v * e[5];
+        }
+        out
+    }
+
+    fn phase(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8) -> [f32; 2] {
+        let sr = self.sr;
+        let rate = 0.03 * 2f64.powf(e[0] as f64 * 8.0);
+        self.lfo = (self.lfo + rate / sr as f64).fract();
+        // the second WOBBLE voice runs on its own phase (1.37 x lfo jumped when lfo wrapped)
+        self.lfo_b = (self.lfo_b + 1.37 * rate / sr as f64).fract();
+        let mut out = [0.0; 2];
+        let fb = e[3];
+        match mode {
+            0 => {
+                // STAGES morphs between stage counts (switching them used to click)
+                let sc = e[2] * 5.0;
+                let lo = sc.floor().min(4.0);
+                let fr = (sc - lo).clamp(0.0, 1.0);
+                let (n_lo, n_hi) = (2 + 2 * lo as usize, 4 + 2 * lo as usize);
+                let fc = 100.0 * 40f32.powf(e[5]);
+                for ch in 0..2 {
+                    let ph = self.lfo as f32 + ch as f32 * e[4] * 0.5;
+                    let f = fc * 2f32.powf(e[1] * 3.0 * (TAU * ph).sin());
+                    let a = ap_coef(f, sr);
+                    let mut v = x[ch] + self.apfb[ch] * fb * 0.85;
+                    let mut at_lo = 0.0;
+                    for s in 0..n_hi {
+                        let st = &mut self.ap[ch][s];
+                        let y = a * v + *st;
+                        *st = v - a * y;
+                        v = y;
+                        if s + 1 == n_lo {
+                            at_lo = v;
+                        }
+                    }
+                    let v = at_lo + (v - at_lo) * fr;
+                    self.apfb[ch] = sat(v);
+                    out[ch] = (x[ch] + v) * 0.6;
+                }
+            }
+            1 | 3 => {
+                // FLANGE: up to three voices; STAGES fades them in one after
+                // another (switching the count used to jump)
+                let nv = if mode == 1 { e[2] * 2.0 } else { 1.0 };
+                let base = if mode == 1 { 0.0003 * 25f32.powf(e[5]) } else { 0.003 + e[5] * 0.02 } * sr;
+                let dep = if mode == 1 { e[1] * 0.95 } else { e[1] * 0.8 };
+                let mut wet = [0.0; 2];
+                for ch in 0..2 {
+                    let mut norm = 0.0;
+                    for v in 0..3 {
+                        let g = if mode == 1 {
+                            (nv - v as f32 + 1.0).clamp(0.0, 1.0)
+                        } else if v == 0 {
+                            1.0
+                        } else if v == 1 {
+                            e[2]
+                        } else {
+                            0.0
+                        };
+                        if g <= 0.0 {
+                            continue;
+                        }
+                        let off = if mode == 1 { v as f32 / 3.0 } else { v as f32 * 0.5 };
+                        let ph = if v == 1 && mode == 3 { self.lfo_b } else { self.lfo } as f32 + ch as f32 * e[4] * 0.5 + off;
+                        let d = base * (1.0 + dep * (TAU * ph).sin());
+                        wet[ch] += self.ring.tap(d.max(2.0), ch) * g;
+                        norm += g;
+                    }
+                    wet[ch] /= norm.max(1.0);
+                    out[ch] = if mode == 1 { (x[ch] + wet[ch]) * 0.6 } else { x[ch] * 0.3 + wet[ch] * 0.75 };
+                }
+                let k = if mode == 1 { 0.9 } else { 0.7 };
+                self.ring.push([sat(x[0] + wet[0] * fb * k), sat(x[1] + wet[1] * fb * k)]);
+            }
+            _ => {
+                // BARBER: three phasers rising forever, each fading in and out
+                let sc = e[2] * 4.0;
+                let lo = sc.floor().min(3.0);
+                let fr = (sc - lo).clamp(0.0, 1.0);
+                let (n_lo, n_hi) = (2 + 2 * lo as usize, 4 + 2 * lo as usize);
+                let fc = 100.0 * 40f32.powf(e[5]);
+                for ch in 0..2 {
+                    let mut acc = 0.0;
+                    for k in 0..3 {
+                        let p = (self.lfo as f32 + k as f32 / 3.0 + ch as f32 * e[4] * 0.5).fract();
+                        let f = fc * 2f32.powf((0.3 + e[1]) * 4.0 * (p - 0.5));
+                        let a = ap_coef(f, sr);
+                        let mut v = x[ch] + self.ap[ch][34 + (k & 1)] * fb * 0.5 * (k == 0) as i32 as f32;
+                        let mut at_lo = 0.0;
+                        for s in 0..n_hi {
+                            let st = &mut self.ap[ch][k * 11 + s];
+                            let y = a * v + *st;
+                            *st = v - a * y;
+                            v = y;
+                            if s + 1 == n_lo {
+                                at_lo = v;
+                            }
+                        }
+                        let v = at_lo + (v - at_lo) * fr;
+                        if k == 0 {
+                            self.ap[ch][34] = sat(v);
+                        }
+                        let w = (PI * p).sin();
+                        acc += w * w * v;
+                    }
+                    out[ch] = (x[ch] + acc / 1.5) * 0.6;
+                }
+            }
+        }
+        out
+    }
+}

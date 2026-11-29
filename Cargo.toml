@@ -1,0 +1,35 @@
+[package]
+name = "dvd_layer"
+version = "0.2.2"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "A delay-centred layer toy: discs stacked in parallel columns, each layer a different effect, layers bend each other"
+
+[workspace]
+members = ["xtask"]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "dvd_layer_standalone"
+path = "src/main.rs"
+required-features = ["standalone"]
+
+[features]
+standalone = ["nih_plug/standalone"]
+# own name and plugin IDs, installs next to the normal dvd.layer
+next = []
+# feeds a synthetic beat instead of the input (for screenshots of the standalone)
+demo = []
+
+[dependencies]
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683", features = ["assert_process_allocs"] }
+nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustfft = "6"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
