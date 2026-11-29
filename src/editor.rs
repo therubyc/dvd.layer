@@ -112,6 +112,8 @@ struct Ui {
     adv: bool,
     /// ADVANCED of the global FILTER
     fadv: bool,
+    /// GRAB page: the value a drag paints
+    gpaint: u8,
     /// the filter curve in the filter page, and what it was made for
     fcurve: Vec<f32>,
     fcurve_key: Vec<f32>,
@@ -163,6 +165,7 @@ pub fn create(params: Arc<LayerParams>, vis: Arc<Vis>) -> Option<Box<dyn Editor>
         mod_open: false,
         adv: false,
         fadv: false,
+        gpaint: 1,
         fcurve: Vec::new(),
         fcurve_key: Vec::new(),
         ftrail: Vec::new(),
@@ -342,6 +345,9 @@ fn mode_help(m: &str) -> &'static str {
         "FLANGE" => "a short echo sweeps: jet sound",
         "BARBER" => "a sweep that rises forever",
         "WOBBLE" => "two drifting voices: seasick chorus",
+        "HIT" => "grabs every new hit (a transient) and plays it in the pattern",
+        "BEAT" => "grabs the beat before, on the grid: works on pads and drones too",
+        "LOUD" => "keeps the loudest hit of the last bars: one sound, repeated",
         _ => "",
     }
 }
@@ -418,7 +424,10 @@ fn draw(ui: &mut egui::Ui, setter: &ParamSetter, params: &LayerParams, vis: &Vis
     top_bar(&mut px, ui, setter, params, vis, st, &mut s, ab, filling, beat, depth);
     let adv = st.adv && sel.ty == LType::Disc && sel.dk.on;
     let padv = st.adv && sel.ty == LType::Pit;
-    if st.fadv {
+    let gadv = st.adv && sel.ty == LType::Grab;
+    if gadv && !st.fadv {
+        grab_page(&mut px, ui, st, &mut s, beat, t, sel.id, ab, &eps);
+    } else if st.fadv {
         filter_page(&mut px, ui, st, &mut s, setter, params, t, FTarget::Global, ab, &eps);
     } else if padv {
         filter_page(&mut px, ui, st, &mut s, setter, params, t, FTarget::Layer(sel.id), ab, &eps);
@@ -1181,6 +1190,13 @@ fn selected(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
             st.adv = true;
         }
     }
+    if l.ty == LType::Grab {
+        let ax = wx + 20 + tw(&title, F::Label) + tw(&sub, F::Small);
+        let lab = "ADVANCED ▸";
+        if btn(px, ui, st, "advopen", ax, wy + 2, bw(lab, F::Small, 3), 8, lab, Sty::TOn, "ADVANCED: paint the 16 steps big, with ratchets").clicked() {
+            st.adv = true;
+        }
+    }
     if l.ty == LType::Disc && l.dk.on {
         let ax = wx + 20 + tw(&title, F::Label) + tw(&sub, F::Small);
         let lab = "ADVANCED ▸";
@@ -1246,7 +1262,7 @@ fn selected(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
     let mut on_x = 13;
     for &ty in TYPES.iter() {
         let on = ty == l.ty;
-        let (tx, ty0, tw0, th0) = (x, ry + 9, 30, rh - 11);
+        let (tx, ty0, tw0, th0) = (x, ry + 9, 26, rh - 11);
         let r = hit(ui, ("ty", ty as u8), tx, ty0, tw0, th0);
         let hov = r.hovered();
         let lc = lcol(ty);
@@ -1272,7 +1288,7 @@ fn selected(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
         if r.clicked() && !on {
             s.set_type(l.id, ty);
         }
-        x += 32;
+        x += 28;
     }
     let _ = on_x;
 
@@ -1351,7 +1367,7 @@ fn selected(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
     // SPIRAL (three lasers); ADVANCED opens the spiral (or a PIT's filter) big
     {
         let (bx, by) = (ST_X + SW - 4, BG_Y + 4);
-        let has_adv = (l.ty == LType::Disc && l.dk.on) || l.ty == LType::Pit;
+        let has_adv = (l.ty == LType::Disc && l.dk.on) || l.ty == LType::Pit || l.ty == LType::Grab;
         let mut x = bx;
         if has_adv {
             let lab = "ADVANCED ▸";
@@ -1364,7 +1380,7 @@ fn selected(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
             px.rect(x, by, w, 15, INK);
             tm(px, (x + w / 2) as f32, (by + 8) as f32, lab, F::Label, WHITE, Al::C);
             if hot {
-                st.help = if l.ty == LType::Pit { "ADVANCED: the filter big. drag its curve, pick one of eight characters".into() } else { "ADVANCED: the spiral disc big. the three lasers, the disc type, groove and feedback".into() };
+                st.help = if l.ty == LType::Grab { "ADVANCED: the 16 steps big. paint hits and ratchets, slide from your pattern to the dice".into() } else if l.ty == LType::Pit { "ADVANCED: the filter big. drag its curve, pick one of eight characters".into() } else { "ADVANCED: the spiral disc big. the three lasers, the disc type, groove and feedback".into() };
             }
             if r.clicked() {
                 st.adv = true;
@@ -1983,13 +1999,14 @@ fn menu_frame(px: &mut Px, ui: &egui::Ui, st: &mut Ui, x: i32, y: i32, w: i32, h
 }
 
 fn preset_menu(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State) {
-    let (x, y, w) = (55, 21, 410);
+    let (x, y, w) = (20, 21, 600);
     let rows = (0..CATS.len()).map(|c| PRESETS.iter().filter(|p| p.cat == c).count()).max().unwrap_or(1) as i32;
     let h = 10 + 5 + 18 + rows * 9 + 6;
     if menu_frame(px, ui, st, x, y, w, h, "PRESETS") {
         st.menu = Menu::None;
     }
-    let cw = (w - 10 - 20) / 5;
+    let nc = CATS.len() as i32;
+    let cw = (w - 10 - 5 * (nc - 1)) / nc;
     for (ci, cat) in CATS.iter().enumerate() {
         let cx = x + 5 + ci as i32 * (cw + 5);
         let cy = y + 15;
@@ -2191,6 +2208,14 @@ fn demo_setup(s: &mut State, setter: &ParamSetter, params: &LayerParams, st: &mu
             "mods" => st.mod_open = true,
             "adv" => st.adv = true,
             "fadv" => st.fadv = true,
+            x if x.starts_with("gr") => {
+                // grN: the GRAB RANDOM slider at N %
+                let v = x[2..].parse::<f32>().unwrap_or(0.0) / 100.0;
+                for l in s.layers.iter_mut().filter(|l| l.ty == LType::Grab) {
+                    l.p[0][2] = v;
+                    l.p[1][2] = v;
+                }
+            }
             "lf" => {
                 let sid = s.sel;
                 if let Some(l) = s.find_mut(sid) {
@@ -2386,6 +2411,22 @@ fn type_icon(px: &mut Px, ty: LType, x: i32, y: i32, w: i32, h: i32, t: f32) {
                     px.vline(x + xx, y, y + h - 1, RED);
                 }
             }
+        }
+        LType::Grab => {
+            // one hit (red), then its ratchet: shorter and quieter, step after step
+            let k0 = ((t * 5.0) as i32).rem_euclid(5);
+            let hs = [1.0f32, 0.0, 0.6, 0.45, 0.3, 0.0, 0.75, 0.5];
+            for (k, hv) in hs.iter().enumerate() {
+                let xx = x + 1 + k as i32 * (w - 2) / 8;
+                let hh = (hv * (hf - 3.0)).round() as i32;
+                if hh == 0 {
+                    px.set(xx, base, INK);
+                    continue;
+                }
+                let c = if k == 0 || (t > 0.0 && k as i32 == k0 + 2) { RED } else { INK };
+                px.fill(xx, base - hh, 2, hh + 1, c);
+            }
+            px.hline(x, x + w - 1, base, INK);
         }
     }
 }
@@ -4509,6 +4550,320 @@ fn filter_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, setter: &
                 format!("this PIT sits in stack {} with no disc below it: it filters what goes on (like the FILTER on PRE or POST)", stk + 1)
             };
             tm(px, (ax + 8) as f32, mid as f32, &txt, F::Small, INK, Al::L);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ GRAB: the 16 steps big
+
+const GRAB_HELP: [&str; 6] = [
+    "SIZE: how much of each repeat sounds. left = clicks, right = gapless (drag)",
+    "RATE: the step grid",
+    "RANDOM: left = your pattern, right = the dice decide every step",
+    "PITCH: every ratchet repeat climbs (right) or falls (left). middle = no pitch (drag)",
+    "DECAY: every ratchet repeat gets quieter (drag)",
+    "MIX: how much the grabbed hits replace the signal (drag)",
+];
+
+#[allow(clippy::too_many_arguments)]
+fn grab_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, beat: f64, t: f32, id: u32, ab: usize, eps: &HashMap<u32, [f32; 6]>) {
+    let Some(l) = s.find(id).copied() else { return };
+    let (wx, wy, ww, wh) = (8, 26, 624, 368);
+    window(px, wx, wy, ww, wh);
+    let pv = l.p[ab];
+    let e = eps.get(&id).copied().unwrap_or(pv);
+    let mode = l.mode[ab].min(2);
+    let setv = |s: &mut State, j: usize, v: f32| {
+        if let Some(lm) = s.find_mut(id) {
+            lm.p[ab][j] = v.clamp(0.0, 1.0);
+        }
+        s.touch();
+    };
+    st.help = "GRAB: catches a hit and plays it on 16 steps. each step: rest, one hit, or a ratchet of 2, 3, 4. click a box to set, drag to paint".into();
+    px.fill(wx + 4, wy + 3, 5, 5, lcol(LType::Grab));
+    px.rect(wx + 4, wy + 3, 5, 5, WHITE);
+    let title = format!("{} GRAB · ADVANCED", short(id));
+    tm(px, (wx + 12) as f32, (wy + 6) as f32, &title, F::Label, WHITE, Al::L);
+    let cw = bw("× CLOSE", F::Small, 3);
+    if btn(px, ui, st, "gclose", wx + ww - 3 - cw, wy + 2, cw, 8, "× CLOSE", Sty::TOn, "back to the layers").clicked() {
+        st.adv = false;
+    }
+    tm(px, (wx + ww - 8 - cw) as f32, (wy + 6) as f32, if ab == 0 { "EDITING CALL A" } else { "EDITING RESPONSE B" }, F::Small, WHITE, Al::R);
+
+    let div = GRAB_DIVB[grab_idx(e[1])];
+    let stp = (beat / div).floor() as i64;
+    let cyc = stp.div_euclid(16);
+    let cur = stp.rem_euclid(16) as usize;
+    let seed = id as i64;
+
+    // ---- the disc: 16 sectors, the laser on the step that plays
+    let (bx, by, bwd, bh) = (wx + 4, wy + 14, 200, 200);
+    {
+        let mut b = Sub::new(px, bx, by, bwd, bh);
+        for y in 0..bh {
+            for x in 0..bwd {
+                b.seti(x, y, if x % 8 == 4 && y % 8 == 4 { DOT } else { WELL });
+            }
+        }
+        // the coating turns so the playing step sits under the laser (top)
+        let rot = -((cur as f32 + 0.5) / 16.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let mut ll = l;
+        // the disc shows this cycle as it plays (with the dice)
+        for i in 0..16 {
+            ll.gp[i] = grab_step(&l.gp, cyc * 16 + i as i64, e[2], seed).0;
+        }
+        let mut ee = e;
+        ee[2] = 0.0;
+        view::disc(&mut b, bwd / 2, bh / 2, 92, 92, 0, &ll, view::mode_name(&l, ab), rot, &ee, 0.0, INK, false, true);
+        let crack = ((st.depth - 0.7) / 0.3).clamp(0.0, 1.0);
+        view::cracks(&mut b, bwd / 2, bh / 2, 92, 92, l.seed, crack, st.hurt_sel, rot, t, WELL);
+    }
+    px.rect(bx, by, bwd, bh, INK);
+    // the laser
+    let (lcx, lcy) = (bx + bwd / 2, by + bh / 2);
+    px.fill(lcx - 1, by + 2, 3, 14, RED);
+    px.fill(lcx - 4, by + 2, 9, 3, INK);
+    tm(px, (lcx + 8) as f32, (by + 7) as f32, format!("STEP {}", cur + 1), F::Tiny, RED, Al::L);
+    tm(px, (bx + 4) as f32, (by + bh - 6) as f32, GRAB_DIVS[grab_idx(e[1])], F::Tiny, INK, Al::L);
+    let _ = lcy;
+
+    // ---- the 16 steps
+    let (gx, gy) = (wx + 210, wy + 30);
+    let (cwid, gap, ch) = (23, 2, 26);
+    let gh = ch * 4;
+    tm(px, gx as f32, (wy + 20) as f32, "THE 16 STEPS", F::Tiny, INK, Al::L);
+    tm(px, (gx + 16 * (cwid + gap) - gap) as f32, (wy + 20) as f32, "1 hit · 2 3 4 ratchet · top box again = rest", F::Micro, TXT2, Al::R);
+    let area = hit(ui, "gpat", gx, gy, 16 * (cwid + gap), gh);
+    let pick = |p: Option<Pos2>| -> Option<(usize, u8)> {
+        let p = p?;
+        let (x, y) = (p.x / 2.0 - gx as f32, p.y / 2.0 - gy as f32);
+        if x < 0.0 || y < 0.0 {
+            return None;
+        }
+        let i = (x as i32 / (cwid + gap)) as usize;
+        let k = 4 - (y as i32 / ch).clamp(0, 3) as u8;
+        (i < 16).then_some((i, k))
+    };
+    if area.drag_started() || area.clicked() {
+        if let Some((i, k)) = pick(area.interact_pointer_pos()) {
+            let v = if l.gp[i] == k { k - 1 } else { k };
+            st.gpaint = v;
+            if let Some(lm) = s.find_mut(id) {
+                lm.gp[i] = v;
+            }
+            s.touch();
+        }
+    } else if area.dragged() {
+        if let Some((i, _)) = pick(area.interact_pointer_pos()) {
+            if l.gp[i] != st.gpaint {
+                if let Some(lm) = s.find_mut(id) {
+                    lm.gp[i] = st.gpaint;
+                }
+                s.touch();
+            }
+        }
+    }
+    let hov = pick(ui.ctx().pointer_hover_pos()).filter(|_| area.hovered());
+    for i in 0..16 {
+        let x = gx + i as i32 * (cwid + gap);
+        let v = l.gp[i];
+        let (pl, dice) = grab_step(&l.gp, cyc * 16 + i as i64, e[2], seed);
+        let now = i == cur;
+        // beat shading every 4 steps
+        if (i / 4) % 2 == 1 {
+            px.tone(x - 1, gy - 1, cwid + 2, gh + 2, 0.15, INK);
+        }
+        for k in 1..=4u8 {
+            let y = gy + (4 - k as i32) * ch;
+            let on = v >= k;
+            let hv = hov == Some((i, k));
+            px.fill(x, y, cwid, ch - 2, WHITE);
+            if on {
+                // the ratchet: k strikes in the box, quieter with DECAY
+                let lv = (1.0 - e[4] * 0.85).powi(k as i32 - 1);
+                let n = v as i32;
+                let sub = cwid / n.max(1);
+                let len = ((sub as f32) * (0.15 + 0.85 * e[0])).round().max(2.0) as i32;
+                for r in 0..n {
+                    px.tone(x + r * sub + 1, y + 1, len.min(sub - 1).max(1), ch - 4, 0.25 + lv * 0.75, if k == 1 && r == 0 { RED } else { INK });
+                }
+            }
+            px.rect(x, y, cwid, ch - 2, if hv { RED } else if on { INK } else { LGREY });
+        }
+        // what really plays this cycle (RANDOM replaces steps)
+        let ly = gy + gh + 2;
+        px.fill(x, ly, cwid, 10, if now { INK } else { WHITE });
+        px.rect(x, ly, cwid, 10, INK);
+        if pl > 0 {
+            for r in 0..pl as i32 {
+                let sx = x + 2 + r * (cwid - 4) / pl as i32;
+                px.fill(sx, ly + 2, ((cwid - 4) / pl as i32 - 1).max(1), 6, if now { RED } else if dice { GREY } else { INK });
+            }
+        }
+        if dice {
+            px.fill(x + cwid - 5, ly - 4, 4, 4, RED);
+            px.set(x + cwid - 4, ly - 3, WHITE);
+        }
+        tm(px, (x + cwid / 2) as f32, (ly + 16) as f32, format!("{}", i + 1), F::Micro, if now { RED } else if i % 4 == 0 { INK } else { TXT2 }, Al::C);
+    }
+    let ly = gy + gh + 26;
+
+    // ---- the slider between the pattern and the dice
+    let sx0 = gx;
+    let sw = 16 * (cwid + gap) - gap;
+    tm(px, sx0 as f32, (ly + 4) as f32, "PATTERN", F::Label, if e[2] < 0.5 { RED } else { INK }, Al::L);
+    tm(px, (sx0 + sw) as f32, (ly + 4) as f32, "DICE", F::Label, if e[2] >= 0.5 { RED } else { INK }, Al::R);
+    let (tx0, tw0) = (sx0 + 52, sw - 52 - 34);
+    let r = hit(ui, "grand", tx0 - 4, ly - 2, tw0 + 8, 13);
+    for xx in 0..tw0 {
+        let u = xx as f32 / tw0 as f32;
+        // the track turns from solid steps into scattered dice
+        let on = if u < 0.5 { (xx / 6) % 2 == 0 } else { hash(xx as i64, 3, 9) > u * 0.8 };
+        px.set(tx0 + xx, ly + 4, if on { INK } else { LGREY });
+        px.set(tx0 + xx, ly + 5, if on { INK } else { LGREY });
+    }
+    let kx = tx0 + (pv[2] * tw0 as f32).round() as i32;
+    px.fill(kx - 3, ly - 1, 7, 11, RED);
+    px.rect(kx - 3, ly - 1, 7, 11, INK);
+    tm(px, kx as f32, (ly + 15) as f32, format!("{}%", (pv[2] * 100.0).round()), F::Tiny, RED, Al::C);
+    if r.hovered() || r.dragged() {
+        st.help = GRAB_HELP[2].into();
+    }
+    if r.dragged() || r.clicked() {
+        if let Some(p) = r.interact_pointer_pos() {
+            setv(s, 2, (p.x / 2.0 - tx0 as f32) / tw0 as f32);
+        }
+    }
+
+    // ---- tools for the pattern
+    let ty = ly + 24;
+    let mut x = gx;
+    let tools: [(&str, &str); 6] = [
+        ("CLEAR", "every step to rest"),
+        ("FOUR", "a hit on every beat"),
+        ("ROLLS", "a trap style pattern with rolls"),
+        ("DICE ▸ PATTERN", "roll a new pattern and keep it"),
+        ("◂", "the pattern one step earlier"),
+        ("▸", "the pattern one step later"),
+    ];
+    for (k, (lab, help)) in tools.iter().enumerate() {
+        let w = bw(lab, F::Small, 4);
+        if btn(px, ui, st, &format!("gt{k}"), x, ty, w, 11, lab, Sty::Chip, help).clicked() {
+            let mut g = l.gp;
+            match k {
+                0 => g = [0; 16],
+                1 => g = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+                2 => g = [1, 0, 2, 0, 1, 0, 4, 0, 1, 0, 2, 0, 3, 0, 4, 4],
+                3 => {
+                    let mut r = s.next_seed();
+                    for v in g.iter_mut() {
+                        let f = r.f();
+                        *v = if f < 0.5 { 0 } else if f < 0.8 { 1 } else { 2 + (r.f() * 2.99) as u8 };
+                    }
+                }
+                4 => g.rotate_left(1),
+                _ => g.rotate_right(1),
+            }
+            if let Some(lm) = s.find_mut(id) {
+                lm.gp = g;
+            }
+            s.touch();
+        }
+        x += w + 3;
+    }
+    // ---- RATE and the mode
+    let mut x = gx + sw;
+    for (k, lab) in GRAB_DIVS.iter().enumerate().rev() {
+        let w = bw(lab, F::Small, 4);
+        x -= w;
+        let on = grab_idx(pv[1]) == k;
+        if btn(px, ui, st, &format!("gd{k}"), x, ty, w, 11, lab, if on { Sty::ChipRed } else { Sty::Chip }, GRAB_HELP[1]).clicked() {
+            setv(s, 1, k as f32 / 3.0);
+        }
+        x -= 2;
+    }
+    tm(px, (x - 3) as f32, (ty + 6) as f32, "RATE", F::Tiny, INK, Al::R);
+
+    // ---- the mode: where the hit comes from
+    let my = wy + 222;
+    tm(px, (wx + 6) as f32, (my + 4) as f32, "GRABS", F::Tiny, INK, Al::L);
+    let mut x = wx + 40;
+    for (k, lab) in LType::Grab.info().modes.iter().enumerate() {
+        let w = 52;
+        let on = mode as usize == k;
+        if btn(px, ui, st, &format!("gm{k}"), x, my, w, 11, lab, if on { Sty::ChipRed } else { Sty::Chip }, mode_help(lab)).clicked() {
+            if let Some(lm) = s.find_mut(id) {
+                lm.mode[ab] = k as u8;
+            }
+            s.touch();
+        }
+        x += w + 3;
+    }
+
+    // ---- four drag tiles: SIZE, PITCH, DECAY, MIX
+    let (ty0, th) = (wy + 240, 124);
+    let tws = (ww - 8 - 3 * 4) / 4;
+    for (k, &pi) in [0usize, 3, 4, 5].iter().enumerate() {
+        let x0 = wx + 4 + k as i32 * (tws + 4);
+        let v = pv[pi];
+        let num = match pi {
+            3 => {
+                let sm = ((v - 0.5) * 12.0).round() as i32;
+                if sm == 0 { "0 st".to_string() } else { format!("{:+} st", sm) }
+            }
+            _ => format!("{}", (v * 100.0).round()),
+        };
+        let ev = e;
+        let mut art = |px: &mut Px, x: i32, y: i32, w: i32, h: i32| {
+            let base = y + h - 6;
+            match pi {
+                0 => {
+                    // four strikes, each as long as SIZE
+                    let sub = w / 4;
+                    let len = ((sub as f32) * (0.08 + 0.92 * ev[0])).round().max(2.0) as i32;
+                    for r in 0..4 {
+                        let hh = (h - 10) as f32 * (1.0 - 0.12 * r as f32);
+                        for xx in 0..len.min(sub - 2) {
+                            let a = hh * (1.0 - xx as f32 / len as f32 * 0.6);
+                            px.vline(x + r * sub + xx, base - a as i32, base, if r == 0 && xx == 0 { RED } else { INK });
+                        }
+                    }
+                }
+                3 => {
+                    // the repeats as notes on stairs
+                    let mid = y + h / 2;
+                    for r in 0..6 {
+                        let semis = (ev[3] - 0.5) * (12.0 + 12.0 * r as f32);
+                        let yy = mid - (semis * (h as f32 / 2.0 - 4.0) / 36.0).round() as i32;
+                        let xx = x + 4 + r * (w - 8) / 6;
+                        px.fill(xx, yy - 2, (w - 8) / 6 - 3, 5, if r == 0 { RED } else { INK });
+                    }
+                    for xx in (x..x + w).step_by(3) {
+                        px.set(xx, mid, LGREY);
+                    }
+                }
+                4 => {
+                    for r in 0..8 {
+                        let lv = (1.0 - ev[4] * 0.85).powi(r);
+                        let hh = ((h - 10) as f32 * lv).round() as i32;
+                        let xx = x + 2 + r * (w - 4) / 8;
+                        px.fill(xx, base - hh, (w - 4) / 8 - 3, hh + 1, if r == 0 { RED } else { INK });
+                    }
+                }
+                _ => {
+                    // the live signal (dither) and the grab over it
+                    let a = ((h - 10) as f32 * (1.0 - ev[5])).round() as i32;
+                    let b = ((h - 10) as f32 * ev[5]).round() as i32;
+                    px.tone(x + 4, base - a, w / 2 - 8, a + 1, 0.4, INK);
+                    px.rect(x + 4, base - a, w / 2 - 8, a + 1, INK);
+                    px.fill(x + w / 2 + 4, base - b, w / 2 - 8, b + 1, RED);
+                    tm(px, (x + w / 4) as f32, (base + 4) as f32, "LIVE", F::Micro, TXT2, Al::C);
+                    tm(px, (x + 3 * w / 4) as f32, (base + 4) as f32, "GRAB", F::Micro, TXT2, Al::C);
+                }
+            }
+        };
+        if let Some(nv) = tile(px, ui, st, &format!("gtile{pi}"), x0, ty0, tws, th, LType::Grab.info().params[pi], &num, v, 0, GRAB_HELP[pi], &mut art) {
+            setv(s, pi, nv);
         }
     }
 }

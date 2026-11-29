@@ -28,8 +28,10 @@ pub const LCOL: u8 = 18;
 pub const HOVER: u8 = 25;
 pub const REDH: u8 = 26;
 pub const MGREY: u8 = 27;
+/// the eighth layer colour (GRAB, 0.4)
+pub const GCOL: u8 = 28;
 
-pub const PAL: [[u8; 3]; 28] = [
+pub const PAL: [[u8; 3]; 29] = [
     [0x00, 0x00, 0xaa],
     [0xc0, 0xc0, 0xc0],
     [0x00, 0x00, 0x00],
@@ -58,6 +60,7 @@ pub const PAL: [[u8; 3]; 28] = [
     [0xd8, 0xd8, 0xd8],
     [0xcc, 0x11, 0x11],
     [0x77, 0x77, 0x77],
+    [0xcc, 0xaa, 0x00],
 ];
 
 const BAYER4: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];

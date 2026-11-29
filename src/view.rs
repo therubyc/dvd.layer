@@ -112,7 +112,11 @@ impl<'a> Sub<'a> {
 }
 
 pub fn lcol(t: LType) -> u8 {
-    LCOL + t as u8
+    if t == LType::Grab {
+        crate::px::GCOL
+    } else {
+        LCOL + t as u8
+    }
 }
 
 fn cl(v: f32) -> f32 {
@@ -253,6 +257,33 @@ pub fn pat(l: &Layer, md: &str, rr: f32, a: f32, t: f32, p: &[f32; 6]) -> f32 {
             }
             0.5 + 0.5 * (rr * (20.0 + p[1] * 60.0) + 3.0 * (aa * st / 2.0 + sp).sin()).cos()
         }
+        LType::Grab => {
+            // 16 sectors = the 16 steps; a step's ratchets are rings of blocks.
+            // the step under the laser (at the top) burns red
+            let si = ((aa / TAU) * 16.0).floor() as usize % 16;
+            let frac = (aa / TAU) * 16.0 - si as f32;
+            let tick = (t * 4.0).floor() as i64;
+            let (v, rnd) = crate::state::grab_step(&l.gp, si as i64 + tick * 16, p[2], seed);
+            if v == 0 {
+                return if (rr * 30.0).floor() as i32 % 6 == 0 && frac < 0.5 { 0.3 } else { 0.03 };
+            }
+            let n = v as f32;
+            let band = (rr * n).floor();
+            let inb = rr * n - band;
+            let gap = 0.5 - p[0] * 0.42;
+            if inb > 1.0 - gap * 0.5 || frac < 0.06 || frac > 0.94 {
+                return 0.04;
+            }
+            if si == 0 && band == 0.0 {
+                return 2.0;
+            }
+            let dec = (1.0 - p[4] * 0.85).powi(band as i32);
+            if rnd {
+                if hash((rr * 40.0).floor() as i64, (aa * 30.0).floor() as i64, tick) < 0.5 { 0.9 * dec } else { 0.15 }
+            } else {
+                (0.95 * dec).max(0.2)
+            }
+        }
     }
 }
 
@@ -270,6 +301,7 @@ pub fn spin(l: &Layer, md: &str, ep: &[f32; 6], t: f32) -> f32 {
         }
         LType::Phase => 0.2 + ep[0],
         LType::Burn => 0.6,
+        LType::Grab => 0.5 + ep[1] * 1.2,
         _ => 0.3,
     }
 }
@@ -524,6 +556,22 @@ pub fn out_amp(l: &Layer, md: &str, e: &[f32; 6], x: f32, t: f32, ia: &dyn Fn(f3
             let n2 = (p1 + e[4] * PI).cos().abs();
             let g = 0.2 + 0.8 * n1.min(if e[4] > 0.05 { n2 } else { 1.0 });
             (ia(x) * (1.0 - e[1] * (1.0 - g)) + ia(x - 0.02) * e[3] * 0.45).min(1.15)
+        }
+        LType::Grab => {
+            // x in bars: 16 steps a bar at 1/16
+            let div = crate::state::GRAB_DIVB[crate::state::grab_idx(e[1])] as f32 / 4.0;
+            let st = (x / div).floor();
+            let (v, _) = crate::state::grab_step(&l.gp, st as i64, e[2], seed);
+            if v == 0 {
+                return ia(x);
+            }
+            let sub = div / v as f32;
+            let off = x - st * div;
+            let n = (off / sub).floor();
+            let o = off - n * sub;
+            let len = sub * (0.08 + 0.92 * e[0]);
+            let g = if o < len { (1.0 - e[4] * 0.85).powi(n as i32) * ia(x - off + o) * 1.1 } else { 0.0 };
+            (ia(x) * (1.0 - e[5]) + g * e[5]).min(1.15)
         }
     }
 }

@@ -23,6 +23,7 @@ about 23 ms at 44.1 kHz, not reported to the host).
 | SCRAMBLE | STUTTER, SWAP, XOR, HOLD | SLICE, CHANCE, REPEATS, SPREAD, PITCH, GATE | beat slices repeat, swap, xor into each other or hold |
 | BURN | FOLD, 1-BIT, SP, CLIP | DRIVE, BITS, RATE, NOISE, TONE, MIX | overburned data: fold, 1-bit, sampler grit, clip |
 | PHASE | PHASER, FLANGE, BARBER, WOBBLE | RATE, DEPTH, STAGES, FEEDBACK, SPREAD, CENTER | phaser and flanger, barber pole never stops rising |
+| GRAB | HIT, BEAT, LOUD | SIZE, RATE, RANDOM, PITCH, DECAY, MIX | catches a hit and plays it on 16 steps, with ratchets |
 
 Every layer has an A and a B side: its own mode and six values for each.
 
@@ -53,6 +54,15 @@ target. DEPTH on the top bar scales all links, and a fill pushes them further.
 (+, then ×, AND, XOR, off). Every display says what moves it (`LFO1`, `L3 XOR`),
 and hovering a source draws a cable to the values it moves. All rates sync to
 the host tempo.
+
+## New in 0.4.0: GRAB
+
+- **GRAB**, the eighth layer: it catches a hit and plays it back on **16 steps**. Every step is a rest, one hit, or a **ratchet** of 2, 3 or 4. Put it above a DISC and the ratchets fall into the echo.
+- Three ways to grab: **HIT** (every new hit that matters, a live hit on the step plays itself first), **BEAT** (the beat before, on the grid: pads and drones work too), **LOUD** (keeps the loudest hit of the last bars: one sound, repeated, like a stuck disc).
+- Values: SIZE (clicks to gapless), RATE (1/8, 1/16, 1/16T, 1/32), **RANDOM** (a slider from your pattern to the dice), PITCH (every repeat climbs or falls), DECAY, MIX.
+- **GRAB ADVANCED**: the 16 steps big. Click a box for 1 to 4 strikes, drag to paint, CLEAR / FOUR / ROLLS / DICE ▸ PATTERN / shift. Under each step: what really plays this round (a red dot = the dice took it). The disc shows the 16 steps as sectors under the laser.
+- 12 new presets in the new category **GRAB**.
+- Old projects sound as before (null tested against 0.1.3, 0.1.5 and 0.2.0 states).
 
 ## New in 0.3.1
 

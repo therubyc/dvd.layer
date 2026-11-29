@@ -21,9 +21,32 @@ pub enum LType {
     Scramble,
     Burn,
     Phase,
+    /// 0.4: grabs hits and plays them back as a ratchet pattern
+    Grab,
 }
 
-pub const TYPES: [LType; 7] = [LType::Disc, LType::Pit, LType::Smear, LType::Loop, LType::Scramble, LType::Burn, LType::Phase];
+pub const TYPES: [LType; 8] = [LType::Disc, LType::Pit, LType::Smear, LType::Loop, LType::Scramble, LType::Burn, LType::Phase, LType::Grab];
+/// GRAB: what a step of the 16 holds: 0 = rest, 1 = one hit, 2..4 = a ratchet
+pub const GRAB_MAX: u8 = 4;
+/// GRAB RATE: the step grid in beats (1/8, 1/16, 1/16T, 1/32)
+pub const GRAB_DIVS: [&str; 4] = ["1/8", "1/16", "1/16T", "1/32"];
+pub const GRAB_DIVB: [f64; 4] = [0.5, 0.25, 1.0 / 6.0, 0.125];
+pub fn grab_idx(e: f32) -> usize {
+    (e.clamp(0.0, 1.0) * 3.0).round() as usize
+}
+/// a step of the GRAB pattern as it plays (RANDOM replaces steps by chance)
+pub fn grab_step(pat: &[u8; 16], st: i64, r: f32, seed: i64) -> (u8, bool) {
+    let i = st.rem_euclid(16) as usize;
+    if r > 0.0 && hash(st, 21, seed) < r {
+        let v = if hash(st, 22, seed) < 0.45 { 0 } else { 1 + (hash(st, 23, seed) * GRAB_MAX as f32).floor().min(3.0) as u8 };
+        (v, true)
+    } else {
+        (pat[i].min(GRAB_MAX), false)
+    }
+}
+pub fn grab_pat0() -> [u8; 16] {
+    [1, 0, 0, 2, 0, 0, 1, 0, 0, 0, 3, 0, 1, 0, 4, 0]
+}
 
 /// What the small display under a parameter draws.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,7 +90,7 @@ pub struct TypeInfo {
 }
 
 use Kind as K;
-static INFO: [TypeInfo; 7] = [
+static INFO: [TypeInfo; 8] = [
     TypeInfo {
         name: "DISC",
         kind: "delay",
@@ -194,6 +217,24 @@ static INFO: [TypeInfo; 7] = [
             "CENTER: where the sweep sits",
         ],
     },
+    TypeInfo {
+        name: "GRAB",
+        kind: "hit ratchet",
+        col: [0xcc, 0xaa, 0x00],
+        icon: "M2 13 V3 M6 13 V6 M9 13 V6 M12 13 V6 M17 13 V3 M21 13 V9",
+        modes: &["HIT", "BEAT", "LOUD"],
+        params: ["SIZE", "RATE", "RANDOM", "PITCH", "DECAY", "MIX"],
+        kinds: [K::Gate, K::Repeat, K::Dice, K::Stair, K::Fade, K::Mix],
+        help: "GRAB: catches the last hit and plays it back in a 16 step pattern, with ratchets. ADVANCED paints the pattern.",
+        phelp: [
+            "SIZE: how much of each repeat sounds (left = clicks, right = gapless)",
+            "RATE: the step grid: 1/8, 1/16, 1/16T, 1/32",
+            "RANDOM: left = your pattern, right = the dice decide every step",
+            "PITCH: every ratchet repeat goes up or down (middle = no pitch)",
+            "DECAY: every ratchet repeat gets quieter",
+            "MIX: how much the grabbed hits replace the signal",
+        ],
+    },
 ];
 
 pub fn mode_icon(m: &str) -> &'static str {
@@ -224,6 +265,9 @@ pub fn mode_icon(m: &str) -> &'static str {
         "PHASER" => "M1 4 Q4 14 7 4 Q10 14 13 4 Q16 14 19 4",
         "FLANGE" => "M1 4 L5 12 L8 4 L10 12 L12 4 L13 12 L14 4 L15 12",
         "BARBER" => "M2 14 L8 2 M8 14 L14 2 M14 14 L20 2",
+        "HIT" => "M2 13 L5 3 L7 13 M10 13 V9 M14 13 V9 M18 13 V9 M22 13 V9",
+        "BEAT" => "M2 13 V4 M8 13 V4 M14 13 V4 M20 13 V4 M2 13 H22",
+        "LOUD" => "M2 13 V10 M6 13 V7 M10 13 V2 M14 13 V8 M18 13 V11 M22 13 V9 M8 2 H12",
         _ => "M2 8 Q7 2 12 8 Q17 14 22 8",
     }
 }
@@ -312,6 +356,9 @@ pub struct Layer {
     /// DISC (0.2): the spiral with its lasers. `on` false = the old delay (sessions from 0.1)
     #[serde(default = "DiscP::old")]
     pub dk: DiscP,
+    /// GRAB (0.4): the 16 steps (0 rest, 1 hit, 2..4 ratchet)
+    #[serde(default = "grab_pat0")]
+    pub gp: [u8; 16],
 }
 
 fn yes() -> bool {
@@ -320,7 +367,7 @@ fn yes() -> bool {
 
 impl Default for Layer {
     fn default() -> Self {
-        Layer { id: 0, ty: LType::Disc, stack: 0, mode: [0; 2], p: [[0.5; 6]; 2], mods: [Route::default(); 6], seed: 1, sync: true, mc: [[0.5; 6]; 4], dk: DiscP::old() }
+        Layer { id: 0, ty: LType::Disc, stack: 0, mode: [0; 2], p: [[0.5; 6]; 2], mods: [Route::default(); 6], seed: 1, sync: true, mc: [[0.5; 6]; 4], dk: DiscP::old(), gp: grab_pat0() }
     }
 }
 
@@ -554,6 +601,8 @@ pub struct PreL {
     pub ty: &'static str,
     pub mode: u8,
     pub p: &'static [f32],
+    /// GRAB: its 16 steps (empty = the default pattern)
+    pub g: &'static [u8],
 }
 pub struct Preset {
     pub cat: usize,
@@ -566,21 +615,25 @@ pub struct Cat {
     pub name: &'static str,
     pub sub: &'static str,
 }
-pub const CATS: [Cat; 5] = [
+pub const CATS: [Cat; 6] = [
     Cat { name: "DELAY", sub: "clean to dirty echoes" },
     Cat { name: "MOTION", sub: "chorus, flange, phase" },
     Cat { name: "SPACE", sub: "filters and smears" },
     Cat { name: "GLITCH", sub: "repeats and reorders" },
     Cat { name: "DESTROY", sub: "unrecognisable" },
+    Cat { name: "GRAB", sub: "hits as ratchet patterns" },
 ];
 
 macro_rules! l {
     ($s:expr, $t:expr, $m:expr, [$($p:expr),*]) => {
-        PreL { stack: $s, ty: $t, mode: $m, p: &[$($p),*] }
+        PreL { stack: $s, ty: $t, mode: $m, p: &[$($p),*], g: &[] }
+    };
+    ($s:expr, $t:expr, $m:expr, [$($p:expr),*], [$($g:expr),*]) => {
+        PreL { stack: $s, ty: $t, mode: $m, p: &[$($p),*], g: &[$($g),*] }
     };
 }
 // ops: 0 FOLLOW, 1 RING, 2 DUCK, 3 BITS, 4 BEND, 5 VOCODE, 6 CATCH
-pub static PRESETS: [Preset; 17] = [
+pub static PRESETS: [Preset; 29] = [
     Preset { cat: 0, name: "DISC ECHO", l: &[l!(0, "DISC", 0, [0.5, 0.55, 0.1, 0.05])], k: &[] },
     Preset { cat: 0, name: "DIRTY DOTTED", l: &[l!(0, "DISC", 2, [0.7, 0.6, 0.25, 0.5]), l!(0, "PIT", 0, [0.45, 0.3, 0.2, 0.3])], k: &[(1, 0, 0, 2, 0.3)] },
     Preset { cat: 0, name: "SEEK GLIDE", l: &[l!(0, "DISC", 3, [0.45, 0.65, 0.4, 0.1]), l!(0, "PHASE", 3, [0.2, 0.3, 0.3, 0.2])], k: &[(1, 0, 0, 0, 0.5)] },
@@ -628,6 +681,19 @@ pub static PRESETS: [Preset; 17] = [
     },
     Preset { cat: 0, name: "WARM COLOR", l: &[l!(0, "PIT", 0, [0.8, 0.1, 0.15, 0.1, 0.2, 0.35])], k: &[] },
     Preset { cat: 4, name: "1-BIT RAIN", l: &[l!(0, "BURN", 1, [0.5, 0.8, 0.6, 0.9]), l!(0, "SMEAR", 2, [0.3, 0.7, 0.2, 0.6]), l!(1, "SCRAMBLE", 3, [0.7, 0.7, 0.8, 0.6])], k: &[(2, 2, 0, 0, 0.8), (0, 0, 1, 0, 0.5)] },
+    // 0.4: GRAB. params SIZE RATE RANDOM PITCH DECAY MIX; steps 0 rest, 1 hit, 2..4 ratchet
+    Preset { cat: 5, name: "RATCHET HITS", l: &[l!(0, "GRAB", 0, [0.55, 0.33, 0.0, 0.5, 0.3, 0.8])], k: &[] },
+    Preset { cat: 5, name: "GRAB ECHO", l: &[l!(0, "GRAB", 0, [0.7, 0.33, 0.15, 0.5, 0.4, 0.7], [1, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0]), l!(0, "DISC", 0, [0.5, 0.5, 0.1, 0.05, 0.4, 0.6])], k: &[] },
+    Preset { cat: 5, name: "TRAP ROLLS", l: &[l!(0, "GRAB", 0, [0.6, 1.0, 0.1, 0.5, 0.2, 0.9], [1, 0, 2, 0, 1, 0, 4, 0, 1, 0, 2, 0, 3, 0, 4, 4])], k: &[] },
+    Preset { cat: 5, name: "PITCH LADDER", l: &[l!(0, "GRAB", 0, [0.8, 0.33, 0.0, 0.85, 0.25, 0.85], [4, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 3, 0, 4, 0]), l!(1, "DISC", 0, [0.45, 0.4, 0.1, 0.1, 0.6, 0.5])], k: &[] },
+    Preset { cat: 5, name: "FALLING CLICKS", l: &[l!(0, "GRAB", 0, [0.15, 0.66, 0.2, 0.2, 0.5, 0.9], [3, 0, 3, 0, 0, 2, 0, 0, 4, 0, 0, 2, 0, 3, 0, 0])], k: &[] },
+    Preset { cat: 5, name: "DICE GRABBER", l: &[l!(0, "GRAB", 1, [0.6, 0.33, 0.75, 0.5, 0.35, 0.85]), l!(0, "DISC", 0, [0.55, 0.45, 0.15, 0.1, 0.3, 0.5])], k: &[] },
+    Preset { cat: 5, name: "BEAT REPEATER", l: &[l!(0, "GRAB", 1, [0.92, 0.0, 0.0, 0.5, 0.1, 0.8], [1, 1, 0, 1, 2, 0, 1, 1, 0, 0, 2, 2, 1, 0, 4, 0])], k: &[] },
+    Preset { cat: 5, name: "STUCK DISC", l: &[l!(0, "GRAB", 2, [0.95, 0.33, 0.05, 0.5, 0.0, 1.0], [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 4]), l!(0, "PIT", 0, [0.6, 0.3, 0.2, 0.2, 0.2, 0.6])], k: &[] },
+    Preset { cat: 5, name: "GRAB INTO SPACE", l: &[l!(0, "GRAB", 0, [0.5, 0.33, 0.2, 0.6, 0.4, 0.75]), l!(0, "DISC", 0, [0.6, 0.6, 0.2, 0.1, 0.7, 0.4]), l!(0, "SMEAR", 1, [0.6, 0.5, 0.2, 0.5, 0.5, 0.5])], k: &[] },
+    Preset { cat: 5, name: "BURNT ROLLS", l: &[l!(0, "GRAB", 0, [0.5, 0.66, 0.3, 0.4, 0.3, 0.9], [2, 0, 1, 0, 4, 0, 0, 1, 2, 0, 1, 0, 3, 3, 0, 0]), l!(0, "BURN", 1, [0.5, 0.6, 0.5, 0.4, 0.5, 0.6])], k: &[(0, 3, 1, 1, 0.5)] },
+    Preset { cat: 5, name: "GRAB FLANGE", l: &[l!(0, "GRAB", 0, [0.75, 0.33, 0.1, 0.55, 0.2, 0.8], [1, 0, 2, 0, 1, 0, 0, 3, 1, 0, 2, 0, 0, 0, 4, 0]), l!(0, "PHASE", 1, [0.35, 0.7, 0.4, 0.6, 0.4, 0.5])], k: &[(0, 0, 1, 1, 0.5)] },
+    Preset { cat: 5, name: "TALKING ROLLS", l: &[l!(0, "GRAB", 0, [0.65, 0.33, 0.25, 0.5, 0.25, 0.85]), l!(0, "PIT", 6, [0.3, 0.6, 0.7, 0.4, 0.2, 0.9]), l!(1, "DISC", 0, [0.5, 0.45, 0.1, 0.1, 0.5, 0.5])], k: &[(0, 0, 1, 0, 0.6)] },
 ];
 pub const DEFAULT_PRESET: usize = 0;
 
@@ -738,7 +804,7 @@ impl State {
         let seed = (r.f() * 9999.0) as u32;
         let mb = if r.f() < 0.4 { r.n(ty.nmodes()) as u8 } else { mode };
         let mc = Self::corners(&mut r);
-        self.layers.push(Layer { id, ty, stack, mode: [mode.min(ty.nmodes() as u8 - 1), mb], p: [pa, pb], mods: [Route::default(); 6], seed, sync: true, mc, dk: DiscP::default() });
+        self.layers.push(Layer { id, ty, stack, mode: [mode.min(ty.nmodes() as u8 - 1), mb], p: [pa, pb], mods: [Route::default(); 6], seed, sync: true, mc, dk: DiscP::default(), gp: grab_pat0() });
         Some(id)
     }
 
@@ -782,6 +848,12 @@ impl State {
         }
         for (j, id) in ids.iter().enumerate() {
             let l = self.find_mut(*id).unwrap();
+            if l.ty == LType::Grab {
+                let g = pr.l[j].g;
+                if g.len() == 16 {
+                    l.gp.copy_from_slice(g);
+                }
+            }
             if j % 2 == 0 {
                 l.mods[2] = Route { src: (j % 5) as u8 + 1, d: 0.4 };
             }
@@ -790,6 +862,10 @@ impl State {
             }
             if j == 0 {
                 l.mods[4] = Route { src: 2, d: 0.3 };
+            }
+            if l.ty == LType::Grab {
+                // RANDOM is the player's choice: no mod on it
+                l.mods[2] = Route::default();
             }
         }
         self.sel = if ids.len() > 1 { ids[1] } else { ids.first().copied().unwrap_or(0) };

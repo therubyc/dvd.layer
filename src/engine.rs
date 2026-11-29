@@ -504,6 +504,9 @@ impl Engine {
                 }
                 return out;
             }
+            if self.snap.layers[i].ty == LType::Grab {
+                self.procs[p].gp = self.snap.layers[i].gp;
+            }
             y = self.procs[p].process(y, &e, mode, c);
             y = self.post(i, y);
             if i == self.sel {

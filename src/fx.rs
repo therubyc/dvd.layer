@@ -4,7 +4,7 @@
 //! allocated up front; changing a layer's type only clears it.
 
 use crate::smear::Smear;
-use crate::state::{div_idx, free_ms, hash, LType, DIVB};
+use crate::state::{div_idx, free_ms, grab_idx, grab_step, hash, LType, DIVB, GRAB_DIVB};
 use std::f32::consts::{PI, TAU};
 
 pub struct Ctx {
@@ -181,6 +181,25 @@ pub struct Proc {
     hph: f32,
     tone: [[f32; 2]; 2],
     pub smear: Box<Smear>,
+    // GRAB
+    /// the pattern of this layer (the engine copies it in before each sample block)
+    pub gp: [u8; 16],
+    g_fast: f32,
+    g_slow: f32,
+    g_cool: f64,
+    g_pk: f32,
+    /// where the grabbed hit starts (absolute ring position, < 0 = nothing yet)
+    g_hit: f64,
+    g_beat: i64,
+    g_step: i64,
+    g_cnt: u8,
+    g_src: f64,
+    g_t: f64,
+    g_age: f64,
+    /// the step's first strike is the live hit itself (it came right at the step)
+    g_live: bool,
+    g_lg: f32,
+    g_ref: f32,
 }
 
 impl Proc {
@@ -235,6 +254,21 @@ impl Proc {
             hph: 0.0,
             tone: [[0.0; 2]; 2],
             smear: Box::new(Smear::new()),
+            gp: crate::state::grab_pat0(),
+            g_fast: 0.0,
+            g_slow: 0.0,
+            g_cool: 0.0,
+            g_pk: 0.0,
+            g_hit: -1.0,
+            g_beat: i64::MIN,
+            g_step: i64::MIN,
+            g_cnt: 0,
+            g_src: 0.0,
+            g_t: 0.0,
+            g_age: 0.0,
+            g_live: false,
+            g_lg: 1.0,
+            g_ref: 0.0,
         }
     }
 
@@ -266,6 +300,14 @@ impl Proc {
         self.gate_g = 1.0;
         self.hold = [0.0; 2];
         self.tone = [[0.0; 2]; 2];
+        self.g_fast = 0.0;
+        self.g_slow = 0.0;
+        self.g_pk = 0.0;
+        self.g_ref = 0.0;
+        self.g_hit = -1.0;
+        self.g_beat = i64::MIN;
+        self.g_step = i64::MIN;
+        self.g_cnt = 0;
         if ty == LType::Smear {
             self.smear.reset(seed);
         }
@@ -420,6 +462,7 @@ impl Proc {
             LType::Scramble => self.scramble(x, e, mode, c),
             LType::Burn => self.burn(x, e, mode),
             LType::Phase => self.phase(x, e, mode),
+            LType::Grab => self.grab(x, e, mode, c),
         };
         let y = [if y[0].is_finite() { y[0] } else { 0.0 }, if y[1].is_finite() { y[1] } else { 0.0 }];
         self.follow_out(y);
@@ -593,6 +636,107 @@ impl Proc {
         self.gate_g += ((if self.gate { 0.0 } else { 1.0 }) - self.gate_g) * k;
         self.ring.push(x);
         [(x[0] * (1.0 - g) + v[0] * g) * self.gate_g, (x[1] * (1.0 - g) + v[1] * g) * self.gate_g]
+    }
+
+    /// GRAB: catch a hit, play it back on the 16 steps (a step can ratchet)
+    fn grab(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8, c: &Ctx) -> [f32; 2] {
+        let sr = self.sr as f64;
+        let k48 = 48000.0 / self.sr;
+        let wc = self.ring.wc as f64;
+        // the hit detector: a fast envelope jumps over a slow one
+        let a = x[0].abs().max(x[1].abs());
+        self.g_fast += (a - self.g_fast) * if a > self.g_fast { 0.3 } else { 0.0015 * k48 };
+        self.g_slow += (a - self.g_slow) * 0.00014 * k48;
+        self.g_cool += 1.0;
+        let pre = 0.002 * sr;
+        let mut onset = false;
+        // only hits that matter: louder than about half of the last beat's loudest
+        self.g_ref = (self.g_ref * (1.0 - 1.0 / (2.0 * c.spb.max(1.0))) as f32).max(self.g_fast);
+        if self.g_fast > self.g_slow * 1.9 + 0.012 && self.g_fast > self.g_ref * 0.45 && self.g_cool > 0.06 * sr {
+            self.g_cool = 0.0;
+            onset = true;
+            match mode {
+                0 => self.g_hit = wc - pre,
+                2 => {
+                    if self.g_fast > self.g_pk * 0.92 || self.g_hit < 0.0 {
+                        self.g_pk = self.g_fast;
+                        self.g_hit = wc - pre;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // LOUD forgets the old peak over about two bars
+        self.g_pk *= (1.0 - 1.0 / (8.0 * c.spb.max(1.0))) as f32;
+        if mode == 1 || self.g_hit < 0.0 {
+            // BEAT: the beat before, on the grid (so it is always in the past)
+            let b = c.beat.floor() as i64;
+            if b != self.g_beat {
+                self.g_beat = b;
+                if mode == 1 || self.g_hit < 0.0 {
+                    let into = (c.beat - b as f64) * c.spb;
+                    self.g_hit = wc - into - c.spb;
+                }
+            }
+        }
+        // the step grid
+        let div = GRAB_DIVB[grab_idx(e[1])];
+        let st = (c.beat / div).floor() as i64;
+        let step_s = (div * c.spb).max(64.0);
+        if st != self.g_step {
+            self.g_step = st;
+            self.g_cnt = grab_step(&self.gp, st, e[2], self.id as i64).0;
+            self.g_t = (c.beat - st as f64 * div) * c.spb;
+            self.g_age = 0.0;
+            self.g_live = false;
+            self.g_src = self.g_hit.max(wc - self.ring.len() as f64 * 0.9);
+        }
+        // a hit right at the start of a step: that hit is the first strike
+        // (it plays live) and the ratchet repeats it
+        if onset && mode != 1 && self.g_cnt > 0 && self.g_t < 0.025 * sr && self.g_t < step_s / self.g_cnt as f64 * 0.5 {
+            self.g_live = true;
+            if mode == 2 && self.g_hit != wc - pre {
+                // LOUD keeps its loud hit, but a new hit still plays through
+            } else {
+                self.g_src = wc - pre;
+            }
+        }
+        let mut v = [0.0f32; 2];
+        let mut g = 0.0f32;
+        if self.g_cnt > 0 {
+            let cnt = self.g_cnt as f64;
+            let sub = step_s / cnt;
+            let n = (self.g_t / sub).floor().min(cnt - 1.0);
+            let off = self.g_t - n * sub;
+            let len = (sub * (0.08 + 0.92 * e[0] as f64)).max(0.002 * sr);
+            let semis = (e[3] as f64 - 0.5) * (12.0 + 12.0 * n);
+            let rate = 2f64.powf(semis / 12.0);
+            let rp = (self.g_src + off * rate).min(wc - 4.0);
+            let sm = |w: f64| {
+                let w = w.clamp(0.0, 1.0) as f32;
+                w * w * (3.0 - 2.0 * w)
+            };
+            let fl = 0.002 * sr;
+            let w = sm((off / fl).min((len - off) / fl));
+            let amp = (1.0 - e[4] * 0.85).powi(n as i32) * (1.0 - e[4] * 0.6 * (off / len).min(1.0) as f32);
+            let s = self.ring.abs(rp);
+            v = [s[0] * w * amp, s[1] * w * amp];
+            g = sm((self.g_age / fl).min((step_s - self.g_t) / fl)) * e[5];
+            if self.g_live && n == 0.0 {
+                g *= self.g_lg;
+            }
+        }
+        // the live first strike fades the grab out in 2 ms
+        let lg_t = if self.g_live { 0.0 } else { 1.0 };
+        self.g_lg += (lg_t - self.g_lg) * (1.0 / (0.002 * self.sr));
+        if self.g_cnt > 0 && self.g_live && self.g_t >= step_s / self.g_cnt as f64 {
+            self.g_lg = 1.0;
+        }
+        self.g_t += 1.0;
+        self.g_age += 1.0;
+        self.mixsw = g;
+        self.ring.push(x);
+        [x[0] * (1.0 - g) + v[0] * g, x[1] * (1.0 - g) + v[1] * g]
     }
 
     fn burn(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8) -> [f32; 2] {
