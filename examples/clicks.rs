@@ -29,7 +29,7 @@ fn run(st: &State, label: &str, resp_b: bool) {
     for i in 0..len {
         let beat = i as f64 / spb;
         let depth: f32 = std::env::var("DVD_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.55);
-        let y = e.tick(inp(i, sr), &Frame { beat, spb, depth, resp_b, fill_hold: false, mx: 0.5, my: 0.5 }, beat)[0];
+        let y = e.tick(inp(i, sr), &Frame { beat, spb, depth, resp_b, fill_hold: false, mx: 0.5, my: 0.5, ff: 0.5 }, beat)[0];
         let d2 = (y - 2.0 * y1 + y2).abs();
         if i > 2 && d2 > 0.04 {
             if hits.last().map_or(true, |&(j, _): &(usize, f32)| i - j > 200) {

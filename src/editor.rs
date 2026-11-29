@@ -7,6 +7,7 @@
 use crate::engine::WAVE;
 use crate::px::*;
 use crate::state::*;
+use crate::filter::{Filt, FILT_MODES, FILT_POS};
 use crate::view::{self, disc, ghost, grid_bg, kind, lcol, mode_name, mod_disp, out_amp, spin, Cell, Sub};
 use crate::{LayerParams, Vis};
 use nih_plug::prelude::*;
@@ -109,6 +110,13 @@ struct Ui {
     mod_open: bool,
     /// ADVANCED: the selected disc opened full size
     adv: bool,
+    /// ADVANCED of the global FILTER
+    fadv: bool,
+    /// the filter curve in the filter page, and what it was made for
+    fcurve: Vec<f32>,
+    fcurve_key: Vec<f32>,
+    /// where the filter was the last frames (DRIFT trail)
+    ftrail: Vec<f32>,
     /// what the pointer is on in the disc page (lights up on the disc), this frame / last frame
     dpeek: u8,
     dpeek_last: u8,
@@ -154,6 +162,10 @@ pub fn create(params: Arc<LayerParams>, vis: Arc<Vis>) -> Option<Box<dyn Editor>
         hurt_sel: 0.0,
         mod_open: false,
         adv: false,
+        fadv: false,
+        fcurve: Vec::new(),
+        fcurve_key: Vec::new(),
+        ftrail: Vec::new(),
         dpeek: 0,
         dpeek_last: 0,
         drag_acc: 0.0,
@@ -307,6 +319,10 @@ fn mode_help(m: &str) -> &'static str {
         "BP" => "bandpass: only a band stays",
         "COMB" => "comb: a metallic tone at FREQ",
         "HOLLOW" => "phase notches: hollow, like a tube",
+        "HP" => "highpass: the bottom gets cut. thin, floating echoes",
+        "LADDER" => "the old synth ladder: fat and resonant, RES past 90 whistles by itself",
+        "VOWEL" => "a mouth: FREQ walks A E I O U, the echoes talk",
+        "MORPH" => "LP > BP > HP in one: DEPTH and DRIFT move the shape, not the frequency",
         "BINS" => "each band arrives at its own time",
         "BLUR" => "bands smeared with random phase: a wash",
         "SHIFT" => "the repeats climb or fall in frequency",
@@ -401,7 +417,12 @@ fn draw(ui: &mut egui::Ui, setter: &ParamSetter, params: &LayerParams, vis: &Vis
 
     top_bar(&mut px, ui, setter, params, vis, st, &mut s, ab, filling, beat, depth);
     let adv = st.adv && sel.ty == LType::Disc && sel.dk.on;
-    if adv {
+    let padv = st.adv && sel.ty == LType::Pit;
+    if st.fadv {
+        filter_page(&mut px, ui, st, &mut s, setter, params, t, FTarget::Global, ab, &eps);
+    } else if padv {
+        filter_page(&mut px, ui, st, &mut s, setter, params, t, FTarget::Layer(sel.id), ab, &eps);
+    } else if adv {
         disc_page(&mut px, ui, st, &mut s, vis, beat, t, sel.id, ab, &eps);
     } else {
     overview(&mut px, ui, st, &mut s, &eps, ab, filling, t, vis);
@@ -645,6 +666,39 @@ fn overview(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
             s.touch();
         }
         rx0 += w + 2;
+    }
+    // THE FILTER: on/off, where it sits, its character, FREQ, and its page
+    rx0 += 10;
+    let fp = s.filt;
+    let lab = if fp.on { "■ FILTER" } else { "□ FILTER" };
+    let w = bw(lab, F::Small, 3);
+    if btn(px, ui, st, "fon", rx0, wy + 2, w, 8, lab, if fp.on { Sty::TOn } else { Sty::T }, "FILTER: one filter for the whole sound. PRE before everything, LOOP inside every disc's echo loop, POST after everything").clicked() {
+        s.filt.on = !fp.on;
+        s.touch();
+    }
+    rx0 += w + 2;
+    for (i, nm) in FILT_POS.iter().enumerate() {
+        let w = bw(nm, F::Small, 3);
+        let help = ["PRE: before everything. it shapes what gets onto the discs", "LOOP: inside every disc's echo loop. every repeat goes through it again: it sings, thins out or talks more each turn", "POST: after everything. the classic sweep over all of it"][i];
+        if btn(px, ui, st, &format!("fpos{i}"), rx0, wy + 2, w, 8, nm, if fp.pos as usize == i && fp.on { Sty::TOn } else { Sty::T }, help).clicked() {
+            s.filt.pos = i as u8;
+            s.filt.on = true;
+            s.touch();
+        }
+        rx0 += w + 2;
+    }
+    let mlab = format!("{} ▾", FILT_MODES[(fp.mode as usize).min(7)]);
+    let w = bw("LADDER ▾", F::Small, 3);
+    if btn(px, ui, st, "fmode", rx0, wy + 2, w, 8, &mlab, Sty::T, "the filter's character (click: next). EDIT opens all of them").clicked() {
+        s.filt.mode = (fp.mode + 1) % 8;
+        s.touch();
+    }
+    rx0 += w + 2;
+    let lab = "EDIT ▸";
+    let w = bw(lab, F::Small, 3);
+    if btn(px, ui, st, "fedit", rx0, wy + 2, w, 8, lab, Sty::TOn, "EDIT: the filter big, with its curve to drag").clicked() {
+        st.fadv = true;
+        st.adv = false;
     }
     let lab = "⚄ RANDOMIZE ALL";
     let w = bw(lab, F::Small, 3);
@@ -1120,6 +1174,13 @@ fn selected(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
     tm(px, (wx + 12) as f32, (wy + 6) as f32, &title, F::Label, WHITE, Al::L);
     let sub = format!("{} · stack {}", info.kind, l.stack + 1);
     tm(px, (wx + 14 + tw(&title, F::Label)) as f32, (wy + 6) as f32, &sub, F::Small, WHITE, Al::L);
+    if l.ty == LType::Pit {
+        let ax = wx + 20 + tw(&title, F::Label) + tw(&sub, F::Small);
+        let lab = "ADVANCED ▸";
+        if btn(px, ui, st, "advopen", ax, wy + 2, bw(lab, F::Small, 3), 8, lab, Sty::TOn, "ADVANCED: open the filter big. drag the peak of the curve: left/right FREQ, up/down RES").clicked() {
+            st.adv = true;
+        }
+    }
     if l.ty == LType::Disc && l.dk.on {
         let ax = wx + 20 + tw(&title, F::Label) + tw(&sub, F::Small);
         let lab = "ADVANCED ▸";
@@ -2093,6 +2154,28 @@ fn demo_setup(s: &mut State, setter: &ParamSetter, params: &LayerParams, st: &mu
             "inter" => st.inter_open = true,
             "mods" => st.mod_open = true,
             "adv" => st.adv = true,
+            "fadv" => st.fadv = true,
+            "lf" => {
+                let sid = s.sel;
+                if let Some(l) = s.find_mut(sid) {
+                    l.dk.las[1].kind = 6;
+                    l.dk.las[1].amt = 0.15;
+                }
+            }
+            x if x.starts_with("fpos") => {
+                s.filt.on = true;
+                s.filt.pos = x[4..].parse().unwrap_or(1);
+            }
+            x if x.starts_with("fm") => {
+                let m: u8 = x[2..].parse().unwrap_or(5);
+                s.filt.mode = m.min(7);
+                let sid = s.sel;
+                if let Some(l) = s.find_mut(sid) {
+                    if l.ty == LType::Pit {
+                        l.mode = [m.min(7), m.min(7)];
+                    }
+                }
+            }
             "old" => {
                 for l in s.layers.iter_mut().filter(|l| l.ty == LType::Disc) {
                     l.dk.on = false;
@@ -2311,9 +2394,15 @@ fn set_amount(s: &mut State, l: &Layer, r: usize, pi: usize, dx: f32) {
 /// spins and gets read by the laser. hover lifts a disc a little
 #[allow(clippy::too_many_arguments)]
 fn mode_tray(px: &mut Px, ui: &egui::Ui, st: &mut Ui, x: i32, y: i32, w: i32, h: i32, l: &Layer, ab: usize, t: f32, modes: &[&str]) -> Option<usize> {
-    let n = modes.len().clamp(1, 5);
+    // up to five discs show; with more (PIT has eight) the tray slides so the
+    // chosen one and its neighbours are in it
+    let all = modes.len().max(1);
+    let n = all.min(5);
+    let cur_all = (l.mode[ab] as usize).min(all - 1);
+    let off = cur_all.saturating_sub(2).min(all - n);
+    let modes = &modes[off..off + n];
     let slot = w / n as i32;
-    let cur = (l.mode[ab] as usize).min(n - 1);
+    let cur = cur_all - off;
     let mut pick = None;
     let mut hov = [false; 5];
     let dr = (slot / 2 - 1).min(14);
@@ -2324,7 +2413,7 @@ fn mode_tray(px: &mut Px, ui: &egui::Ui, st: &mut Ui, x: i32, y: i32, w: i32, h:
             st.help = format!("{} mode {} (for {}): {}", l.ty.info().name, modes[i], if ab == 0 { "call A" } else { "response B" }, mode_help(modes[i]));
         }
         if r.clicked() && i != cur {
-            pick = Some(i);
+            pick = Some(i + off);
         }
         let target = if i == cur { 1.0 } else if hov[i] { 0.3 } else { 0.0 };
         st.lift[i] += (target - st.lift[i]) * 0.3;
@@ -2341,7 +2430,7 @@ fn mode_tray(px: &mut Px, ui: &egui::Ui, st: &mut Ui, x: i32, y: i32, w: i32, h:
             let lift = st.lift[i];
             let cy = base - 2 - (lift * 9.0).round() as i32;
             let mut ll = *l;
-            ll.mode = [i as u8, i as u8];
+            ll.mode = [(i + off) as u8, (i + off) as u8];
             let rot = if i == cur { t * 2.4 } else { 0.0 };
             let e = l.p[ab];
             disc(&mut b, cx, cy, dr, 4, 2, &ll, modes[i], rot, &e, t, if i == cur { RED } else { INK }, false, false);
@@ -2369,6 +2458,12 @@ fn mode_tray(px: &mut Px, ui: &egui::Ui, st: &mut Ui, x: i32, y: i32, w: i32, h:
         let ly = y + h - 6;
         px.fill(cx - wt / 2, ly - 3, wt, 7, if on { RED } else { INK });
         tm(px, cx as f32, ly as f32, nm, F::Micro, if on || hov[i] { WHITE } else { LGREY }, Al::C);
+    }
+    if off > 0 {
+        tm(px, (x + 3) as f32, (y + 6) as f32, "◄", F::Micro, WHITE, Al::L);
+    }
+    if off + n < all {
+        tm(px, (x + w - 3) as f32, (y + 6) as f32, "►", F::Micro, WHITE, Al::R);
     }
     pick
 }
@@ -2954,15 +3049,16 @@ const DK_HELP: [&str; 5] = [
     "SCRATCHED: alive and unsteady. the spindle wobbles and pieces drop out, always on the grid",
     "BURNT: clipped, crushed and broken up. the loud one",
 ];
-const LK_HELP: [&str; 6] = [
+const LK_HELP: [&str; 7] = [
     "CLEAN: reads clean, only a little darker every pass",
     "WORN: a worn track. the top goes, it saturates: warm and soft",
     "SCRATCH: a scratch at one spot of the turn. the echo sticks there and repeats, always at the same place",
     "PITCH: reads too fast or too slow, every pass is shifted (CHANGE picks the interval)",
     "REVERSE: reads against the spin. what passes comes back backwards",
     "SMEAR: an out-of-focus laser. the echo blurs into a wash",
+    "FILTER: a singing filter the echo passes every turn, so every repeat goes one step further. CHANGE: left darker, middle a band, right thinner",
 ];
-const LK_SHORT: [&str; 6] = ["CLN", "WORN", "SCR", "PIT", "REV", "SMR"];
+const LK_SHORT: [&str; 7] = ["CLN", "WORN", "SCR", "PIT", "REV", "SMR", "FLT"];
 const DP_SUB: [&str; 10] = [
     "warm tape-like echo",
     "slow ping-pong, dark and wobbly",
@@ -2999,6 +3095,11 @@ fn laser_amt_txt(l: &LaserP) -> String {
         }
         4 => ["1/16", "1/8", "3/16"][((l.amt * 2.0).round() as usize).min(2)].into(),
         2 => format!("x{}", 1 + (l.amt * 3.0).round() as i32),
+        6 => {
+            let hz = 220.0 * 2f32.powf(l.amt * 4.5);
+            let w = if l.amt < 0.35 { "DARK" } else if l.amt > 0.65 { "THIN" } else { "BAND" };
+            if hz >= 1000.0 { format!("{w} {:.1}k", hz / 1000.0) } else { format!("{w} {:.0}", hz) }
+        }
         _ => format!("{}", (l.amt * 100.0).round()),
     }
 }
@@ -3371,14 +3472,14 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
         px.fill(bx0, by0, 18, 10, if hot || lit { INK } else { RED });
         px.rect(bx0, by0, 18, 10, INK);
         tm(px, bx0 as f32 + 4.0, by0 as f32 + 5.0, format!("{}", k + 1), F::Small, WHITE, Al::C);
-        tm(px, bx0 as f32 + 12.5, by0 as f32 + 5.0, LK_SHORT[(la.kind as usize).min(5)], F::Micro, WHITE, Al::C);
+        tm(px, bx0 as f32 + 12.5, by0 as f32 + 5.0, LK_SHORT[(la.kind as usize).min(6)], F::Micro, WHITE, Al::C);
         // SPREAD: where it sits between left and right, a small mark under the head
         if pk == PK_SPREAD {
             let pan = (pans[k] * e[4] * 2.0 * 0.45).clamp(-1.0, 1.0);
             px.fill(bx0 + 9 + (pan * 8.0) as i32 - 1, by0 + 12, 3, 3, RED);
         }
         if hot {
-            st.help = format!("LASER {} · {} at {}/16 of the turn. drag it around the rim. {}", k + 1, LASER_KINDS[(la.kind as usize).min(5)], la.pos, LK_HELP[(la.kind as usize).min(5)]);
+            st.help = format!("LASER {} · {} at {}/16 of the turn. drag it around the rim. {}", k + 1, LASER_KINDS[(la.kind as usize).min(6)], la.pos, LK_HELP[(la.kind as usize).min(6)]);
             st.dpeek = PK_LASER + k as u8;
         }
         if r.dragged() {
@@ -3727,9 +3828,9 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
         let lit = st.dpeek_last == PK_LASER + k as u8;
         px.fill(px0 + 3, ry, 11, 12, if lit { INK } else { RED });
         tm(px, (px0 + 8) as f32, (ry + 6) as f32, format!("{}", k + 1), F::Small, WHITE, Al::C);
-        // the six ways to read, as pictures
-        let cw = 30;
-        for i in 0..6 {
+        // the seven ways to read, as pictures
+        let cw = 26;
+        for i in 0..7 {
             let xx = px0 + 17 + i * (cw + 2);
             let on = la.kind as i32 == i;
             let r = hit(ui, ("lk", k, i), xx, ry, cw, 12);
@@ -3763,8 +3864,15 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
                     px.line((ix + 3) as f32, iy as f32, ix as f32, (iy + 3) as f32, c);
                     px.line((ix + 3) as f32, (iy + 6) as f32, ix as f32, (iy + 3) as f32, c);
                 }
-                _ => {
+                5 => {
                     px.tone(ix, iy + 1, 9, 5, 0.4, c);
+                }
+                _ => {
+                    // a filter curve with a resonant bump
+                    px.hline(ix, ix + 3, iy + 3, c);
+                    px.set(ix + 4, iy + 1, c);
+                    px.set(ix + 5, iy + 2, c);
+                    px.line((ix + 5) as f32, (iy + 3) as f32, (ix + 8) as f32, (iy + 6) as f32, c);
                 }
             }
             tm(px, (xx + cw - 2) as f32, (ry + 6) as f32, LK_SHORT[i as usize], F::Micro, c, Al::R);
@@ -3777,7 +3885,7 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
             }
         }
         // where it sits: a little clock of 16
-        let (ox, oy) = (px0 + 17 + 6 * (cw + 2) + 2, ry);
+        let (ox, oy) = (px0 + 17 + 7 * (cw + 2) + 2, ry);
         let r = hit(ui, ("lpos", k), ox, oy, pw - (ox - px0) - 3, 12);
         px.fill(ox, oy, pw - (ox - px0) - 3, 12, WHITE);
         px.rect(ox, oy, pw - (ox - px0) - 3, 12, if r.hovered() { RED } else { INK });
@@ -3853,6 +3961,29 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
                         px.vline(x + w - 2 - len + q, yy - 3 + q, yy + 4 - q, RED);
                     }
                 }
+                // FILTER: the curve, its peak moves with CHANGE; repeats as fainter copies
+                6 => {
+                    let fc = 0.08 + a * 0.84;
+                    for rep in (0..3).rev() {
+                        let col = if rep == 0 { RED } else { GREY };
+                        let mut prev: Option<(f32, f32)> = None;
+                        for xx in 0..w {
+                            let q = xx as f32 / w as f32;
+                            let d = (q - fc) * 8.0;
+                            let lp = 1.0 / (1.0 + (d.max(0.0)).powi(2));
+                            let hp = 1.0 / (1.0 + ((-d).max(0.0)).powi(2));
+                            let bump = (-(d * d) * 2.0).exp() * 0.6;
+                            let m = a;
+                            let g = (lp * (1.0 - m) + hp * m) * 0.7 + bump;
+                            let g = g.powi(1 + rep as i32);
+                            let yy = (y + h - 1) as f32 - g.min(1.0) * (h - 3) as f32;
+                            if let Some((x0, y0)) = prev {
+                                px.line(x0, y0, (x + xx) as f32, yy, col);
+                            }
+                            prev = Some(((x + xx) as f32, yy));
+                        }
+                    }
+                }
                 // SMEAR: a dot that spreads
                 _ => {
                     for xx in 0..w {
@@ -3907,6 +4038,442 @@ fn disc_menu(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State) {
             }
             s.touch();
             st.menu = Menu::None;
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the filter page (0.3)
+
+#[derive(Clone, Copy, PartialEq)]
+enum FTarget {
+    Layer(u32),
+    Global,
+}
+
+const FILT_HELP: [&str; 8] = [
+    "LP: lowpass. the top gets cut, RES gives the corner a peak",
+    "BP: bandpass. only a band around FREQ stays",
+    "COMB: a metallic tone at FREQ (a tiny delay that feeds back)",
+    "HOLLOW: phase notches, hollow like a tube",
+    "HP: highpass. the bottom gets cut: thin, floating echoes",
+    "LADDER: the old synth ladder. fat and resonant, RES past 90 whistles by itself",
+    "VOWEL: a mouth. FREQ walks A E I O U, DEPTH opens it with the loudness",
+    "MORPH: LP > BP > HP in one. DEPTH (loudness) and DRIFT move the shape instead of the frequency",
+];
+
+/// where a FREQ value sits across the 20 Hz .. 20 kHz axis (0..1)
+fn f_axis(f: f32) -> f32 {
+    (Filt::hz(f) / 20.0).ln() / 1000f32.ln()
+}
+
+/// a filter character as a tiny curve
+fn filt_icon(px: &mut Px, x: i32, y: i32, w: i32, h: i32, mode: u8, c: u8) {
+    let mut prev: Option<(f32, f32)> = None;
+    for xx in 0..w {
+        let q = xx as f32 / (w - 1) as f32;
+        let d = (q - 0.5) * 6.0;
+        let g = match mode {
+            0 => 1.0 / (1.0 + d.max(0.0).powi(2) * 2.0) + (-(d * d) * 6.0).exp() * 0.3,
+            1 => (-(d * d) * 1.2).exp(),
+            2 => 0.5 + 0.45 * (q * 30.0).cos(),
+            3 => 0.6 + 0.4 * (q * 9.0).cos().abs(),
+            4 => 1.0 / (1.0 + (-d).max(0.0).powi(2) * 2.0),
+            5 => 0.75 / (1.0 + d.max(0.0).powi(4) * 3.0) + (-(d * d) * 10.0).exp() * 0.5,
+            6 => ((-((q - 0.2) * 14.0).powi(2)).exp() + (-((q - 0.5) * 14.0).powi(2)).exp() * 0.7 + (-((q - 0.8) * 14.0).powi(2)).exp() * 0.5).min(1.0),
+            _ => {
+                let lp = 1.0 / (1.0 + d.max(0.0).powi(2) * 2.0);
+                let hp = 1.0 / (1.0 + (-d).max(0.0).powi(2) * 2.0);
+                (lp * 0.5 + hp * 0.5).max((-(d * d) * 2.0).exp() * 0.8)
+            }
+        };
+        let yy = (y + h - 1) as f32 - g.clamp(0.0, 1.0) * (h - 1) as f32;
+        if let Some((x0, y0)) = prev {
+            px.line(x0, y0, (x + xx) as f32, yy, c);
+        }
+        prev = Some(((x + xx) as f32, yy));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, setter: &ParamSetter, params: &LayerParams, t: f32, tgt: FTarget, ab: usize, eps: &HashMap<u32, [f32; 6]>) {
+    let (wx, wy, ww, wh) = (8, 26, 624, 368);
+    window(px, wx, wy, ww, wh);
+    // what it is set to (pv) and what it does right now (e: mods, morph, A/B)
+    let (pv, e, mode, title, stack) = match tgt {
+        FTarget::Layer(id) => {
+            let Some(l) = s.find(id).copied() else { return };
+            (l.p[ab], eps.get(&id).copied().unwrap_or(l.p[ab]), l.mode[ab].min(7), format!("{} PIT · ADVANCED", short(id)), Some(l.stack))
+        }
+        FTarget::Global => {
+            let mut p = s.filt.p;
+            p[0] = params.ffreq.value();
+            (p, p, s.filt.mode.min(7), "FILTER · ADVANCED".to_string(), None)
+        }
+    };
+    let setv = |s: &mut State, j: usize, v: f32| {
+        match tgt {
+            FTarget::Layer(id) => {
+                if let Some(lm) = s.find_mut(id) {
+                    lm.p[ab][j] = v;
+                }
+            }
+            FTarget::Global => {
+                if j == 0 {
+                    set_f(setter, &params.ffreq, v);
+                } else {
+                    s.filt.p[j] = v;
+                }
+            }
+        }
+        s.touch();
+    };
+    let setmode = |s: &mut State, m: u8| {
+        match tgt {
+            FTarget::Layer(id) => {
+                if let Some(lm) = s.find_mut(id) {
+                    lm.mode[ab] = m;
+                }
+            }
+            FTarget::Global => s.filt.mode = m,
+        }
+        s.touch();
+    };
+    st.help = "THE FILTER: a cut through the disc. the pits are the landscape, its outline is the filter curve. drag the red peak: left/right FREQ, up/down RES".into();
+    px.fill(wx + 4, wy + 3, 5, 5, lcol(LType::Pit));
+    px.rect(wx + 4, wy + 3, 5, 5, WHITE);
+    tm(px, (wx + 12) as f32, (wy + 6) as f32, &title, F::Label, WHITE, Al::L);
+    let mut x = wx + 20 + tw(&title, F::Label);
+    if tgt == FTarget::Global {
+        let on = s.filt.on;
+        let lab = if on { "■ ON" } else { "□ OFF" };
+        let w = bw(lab, F::Small, 3);
+        if btn(px, ui, st, "fpon", x, wy + 2, w, 8, lab, if on { Sty::TOn } else { Sty::T }, "the FILTER on or off").clicked() {
+            s.filt.on = !on;
+            s.touch();
+        }
+        x += w + 2;
+    }
+    let _ = x;
+    let cw = bw("× CLOSE", F::Small, 3);
+    if btn(px, ui, st, "fclose", wx + ww - 3 - cw, wy + 2, cw, 8, "× CLOSE", Sty::TOn, "back to the layers").clicked() {
+        st.adv = false;
+        st.fadv = false;
+    }
+    if tgt != FTarget::Global {
+        tm(px, (wx + ww - 8 - cw) as f32, (wy + 6) as f32, if ab == 0 { "EDITING CALL A" } else { "EDITING RESPONSE B" }, F::Small, WHITE, Al::R);
+    }
+
+    // ---- the artwork: a cut through the disc, the pits' outline is the curve
+    let (ax, ay, aw, ah) = (wx + 4, wy + 14, ww - 8, 196);
+    {
+        let mut b = Sub::new(px, ax, ay, aw, ah);
+        grid_bg(&mut b);
+    }
+    px.rect(ax, ay, aw, ah, INK);
+    let n = (aw - 2) as usize;
+    let mut key: Vec<f32> = pv.to_vec();
+    key.push(mode as f32);
+    key[2] = 0.0;
+    key[4] = 0.0;
+    key[5] = 0.0;
+    if mode != 7 {
+        key[3] = 0.0;
+    }
+    if key != st.fcurve_key || st.fcurve.len() != n {
+        st.fcurve = Filt::curve(&pv, mode, 48000.0, n);
+        st.fcurve_key = key;
+    }
+    let (top, bot) = (ay + 24, ay + ah - 16);
+    let ydb = |db: f32| bot as f32 - ((db + 36.0) / 54.0).clamp(0.0, 1.0) * (bot - top) as f32;
+    // frequency grid
+    for (hz, lab) in [(50.0f32, "50"), (100.0, "100"), (200.0, "200"), (500.0, "500"), (1000.0, "1k"), (2000.0, "2k"), (5000.0, "5k"), (10000.0, "10k")] {
+        let gx = ax + 1 + ((hz / 20.0).ln() / 1000f32.ln() * n as f32) as i32;
+        for yy in (top..bot).step_by(3) {
+            px.set(gx, yy, LGREY);
+        }
+        tm(px, gx as f32, (ay + ah - 7) as f32, lab, F::Micro, TXT2, Al::C);
+    }
+    // 0 dB: the surface of the disc
+    let y0 = ydb(0.0) as i32;
+    for xx in (ax + 1..ax + aw - 1).step_by(2) {
+        px.set(xx, y0, GREY);
+    }
+    tm(px, (ax + aw - 4) as f32, (y0 - 4) as f32, "0 dB", F::Micro, TXT2, Al::R);
+    // the land under the curve: dithered, with pits cut into it
+    let drive = e[4];
+    for (i, db) in st.fcurve.iter().enumerate() {
+        let xx = ax + 1 + i as i32;
+        let yy = ydb(*db).round() as i32;
+        for y2 in yy..bot {
+            let depth = (y2 - yy) as f32 / (bot - top) as f32;
+            let lv = 0.75 - depth * 0.45;
+            px.shade(xx, y2, lv, INK);
+        }
+        // pits: little notches in the surface, every few pixels
+        if (i / 3) % 3 == 0 && yy + 4 < bot {
+            px.vline(xx, yy + 1, yy + 3, WHITE);
+        }
+    }
+    let mut prev: Option<(f32, f32)> = None;
+    for (i, db) in st.fcurve.iter().enumerate() {
+        let p = ((ax + 1 + i as i32) as f32, ydb(*db));
+        if let Some(a) = prev {
+            px.ln([a.0, a.1], [p.0, p.1], INK, 1.6);
+        }
+        prev = Some(p);
+    }
+    // the laser: where the filter is right now (mods, loudness and DRIFT move it)
+    let wob = e[3] * 0.12 * ((t * 1.3).sin() * 0.6 + (t * 0.47 + 1.0).sin() * 0.4);
+    let live = if mode == 7 { e[0] } else { (e[0] + wob).clamp(0.0, 1.0) };
+    let lx = ax + 1 + (f_axis(live) * n as f32) as i32;
+    let li = ((lx - ax - 1).max(0) as usize).min(n - 1);
+    let ly = st.fcurve.get(li).map(|d| ydb(*d)).unwrap_or(bot as f32) as i32;
+    st.ftrail.push(live);
+    if st.ftrail.len() > 120 {
+        st.ftrail.remove(0);
+    }
+    // DRIFT: the trail of where it was, along the top
+    for (k, v) in st.ftrail.iter().enumerate() {
+        let tx = ax + 1 + (f_axis(*v) * n as f32) as i32;
+        let lv = k as f32 / st.ftrail.len() as f32;
+        px.shade(tx, ay + 8 + ((st.ftrail.len() - k) / 12) as i32, lv, if lv > 0.85 { RED } else { INK });
+    }
+    tm(px, (ax + 4) as f32, (ay + 6) as f32, "DRIFT", F::Micro, TXT2, Al::L);
+    // the beam, and DRIVE as heat where it hits
+    px.fill(lx - 3, ay + 13, 7, 4, RED);
+    px.ln([lx as f32 + 0.5, (ay + 17) as f32], [lx as f32 + 0.5, ly as f32], RED, 1.2);
+    let heat = 3.0 + drive * 16.0;
+    let hr = heat as i32;
+    for yy in -hr..=hr {
+        for xx in -hr..=hr {
+            let d = ((xx * xx + yy * yy) as f32).sqrt() / heat;
+            if d < 1.0 {
+                px.shade(lx + xx, ly + yy, (1.0 - d) * (0.35 + drive * 0.65), RED);
+            }
+        }
+    }
+    // the peak you drag: FREQ across, RES up
+    let hx = ax + 1 + (f_axis(pv[0]) * n as f32) as i32;
+    let hy = top + 6 + ((1.0 - pv[1]) * (bot - top - 30) as f32) as i32;
+    let r = hit(ui, "fpeak", ax, ay + 18, aw, ah - 30);
+    let hot = r.hovered() || r.dragged();
+    for yy in (hy + 4..bot).step_by(2) {
+        px.set(hx, yy, if hot { RED } else { GREY });
+    }
+    px.fill(hx - 3, hy - 3, 7, 7, if hot { INK } else { RED });
+    px.rect(hx - 4, hy - 4, 9, 9, WHITE);
+    let hz = Filt::hz(pv[0]);
+    let hz_t = if hz >= 1000.0 { format!("{:.1} kHz", hz / 1000.0) } else { format!("{:.0} Hz", hz) };
+    let lab = if mode == 6 {
+        format!("{} · RES {}", ["A", "E", "I", "O", "U"][((pv[0] * 4.0).round() as usize).min(4)], (pv[1] * 100.0).round())
+    } else {
+        format!("{hz_t} · RES {}", (pv[1] * 100.0).round())
+    };
+    let right = hx > ax + aw - 100;
+    let lw = tw(&lab, F::Small) + 6;
+    let lx0 = if right { hx - 8 - lw } else { hx + 8 };
+    px.fill(lx0, hy - 5, lw, 10, WHITE);
+    px.rect(lx0, hy - 5, lw, 10, INK);
+    tm(px, (lx0 + 3) as f32, hy as f32, &lab, F::Small, if pv[1] > 0.75 { RED } else { INK }, Al::L);
+    if hot {
+        st.help = format!("FREQ {hz_t}, RES {}: drag left/right for the frequency, up/down for the resonance. double click: middle", (pv[1] * 100.0).round());
+    }
+    if r.dragged() {
+        let d = r.drag_delta();
+        let df = d.x / n as f32 * 1000f32.ln() / 500f32.ln();
+        let dr = -d.y / (bot - top - 30) as f32;
+        if df != 0.0 {
+            setv(s, 0, (pv[0] + df).clamp(0.0, 1.0));
+        }
+        if dr != 0.0 {
+            setv(s, 1, (pv[1] + dr).clamp(0.0, 1.0));
+        }
+    }
+    if r.double_clicked() {
+        setv(s, 0, 0.5);
+        setv(s, 1, 0.5);
+    }
+    // what the character adds to the picture
+    match mode {
+        6 => {
+            let pos = (e[0] * 4.0).clamp(0.0, 4.0);
+            for (i, v) in ["A", "E", "I", "O", "U"].iter().enumerate() {
+                let vx = ax + aw / 2 - 80 + i as i32 * 40;
+                let near = (pos - i as f32).abs() < 0.5;
+                tm(px, vx as f32, (ay + 30) as f32, *v, F::Label, if near { RED } else { GREY }, Al::C);
+            }
+        }
+        7 => {
+            let (mx0, mw) = (ax + aw - 130, 110);
+            let shp = (e[3] * 0.5 + e[2] * 0.4 * ((t * 2.0).sin() * 0.5 + 0.5)).clamp(0.0, 1.0);
+            tm(px, mx0 as f32, (ay + 30) as f32, "LP", F::Tiny, INK, Al::L);
+            tm(px, (mx0 + mw / 2) as f32, (ay + 30) as f32, "BP", F::Tiny, INK, Al::C);
+            tm(px, (mx0 + mw) as f32, (ay + 30) as f32, "HP", F::Tiny, INK, Al::R);
+            px.hline(mx0, mx0 + mw, ay + 37, INK);
+            px.fill(mx0 + (shp * mw as f32) as i32 - 2, ay + 35, 5, 5, RED);
+        }
+        _ => {}
+    }
+
+    // ---- the characters
+    let my = ay + ah + 4;
+    let mcw = (aw - 7 * 3) / 8;
+    for i in 0..8u8 {
+        let mx = ax + i as i32 * (mcw + 3);
+        let on = mode == i;
+        let r = hit(ui, ("fmc", i), mx, my, mcw, 20);
+        px.fill(mx, my, mcw, 20, if on { INK } else if r.hovered() { WHITE } else { CHIP });
+        px.rect(mx, my, mcw, 20, if r.hovered() { RED } else { INK });
+        let c = if on { WHITE } else { INK };
+        filt_icon(px, mx + 4, my + 4, 22, 12, i, if on { RED } else { INK });
+        tm(px, (mx + mcw - 4) as f32, (my + 10) as f32, FILT_MODES[i as usize], F::Small, c, Al::R);
+        if r.hovered() {
+            st.help = FILT_HELP[i as usize].into();
+        }
+        if r.clicked() {
+            setmode(s, i);
+        }
+    }
+
+    // ---- the six values as pictures
+    let ty = my + 26;
+    let gap = 4;
+    let tw6 = (aw - 5 * gap) / 6;
+    let th = 58;
+    let names = ["FREQ", "RES", "DEPTH", "DRIFT", "DRIVE", "MIX"];
+    let helps = [
+        "FREQ: where the filter sits",
+        "RES: the peak at FREQ. LADDER whistles past 90",
+        if mode == 7 { "DEPTH: how far the loudness pushes the shape from LP towards HP" } else if mode == 6 { "DEPTH: the loudness opens the mouth (moves the vowel)" } else { "DEPTH: how far the loudness pushes the filter up (an envelope filter)" },
+        if mode == 7 { "DRIFT: the shape wanders by itself" } else { "DRIFT: the filter wanders by itself" },
+        "DRIVE: the input is pushed into the filter. warm, then dirty",
+        "MIX: dry against filtered",
+    ];
+    for j in 0..6 {
+        let tx = ax + j as i32 * (tw6 + gap);
+        let v = pv[j];
+        let num = if j == 0 { hz_t.clone() } else { format!("{}", (v * 100.0).round()) };
+        let art_v = e[j];
+        if let Some(nv) = tile(px, ui, st, &format!("ft{j}"), tx, ty, tw6, th, names[j], &num, v, 0, helps[j], &mut |px, x, y, w, h| match j {
+            0 => {
+                // a bar along the axis with the spot
+                px.hline(x, x + w - 1, y + h / 2, LGREY);
+                let fx = x + (f_axis(art_v) * (w - 1) as f32) as i32;
+                px.fill(x, y + h / 2 - 1, fx - x, 3, INK);
+                px.fill(fx - 1, y + 2, 3, h - 4, RED);
+            }
+            1 => {
+                // a bump that gets sharper and taller
+                let mut prev: Option<(f32, f32)> = None;
+                for xx in 0..w {
+                    let d = (xx as f32 / w as f32 - 0.5) * (4.0 + art_v * 30.0);
+                    let g = 0.25 + (-(d * d)).exp() * art_v * 0.75;
+                    let yy = (y + h - 1) as f32 - g * (h - 1) as f32;
+                    if let Some((x0, y0)) = prev {
+                        px.line(x0, y0, (x + xx) as f32, yy, if art_v > 0.75 { RED } else { INK });
+                    }
+                    prev = Some(((x + xx) as f32, yy));
+                }
+            }
+            2 => {
+                // a hit and how far it lifts the filter
+                for xx in 0..w {
+                    let q = xx as f32 / w as f32;
+                    let env = (-q * 5.0).exp();
+                    let hh = (env * art_v * (h - 2) as f32) as i32;
+                    px.vline(x + xx, y + h - 1 - hh, y + h - 1, if xx % 2 == 0 { INK } else { GREY });
+                }
+            }
+            3 => {
+                // a random walk, as wide as DRIFT
+                let mut prev = (x as f32, (y + h / 2) as f32);
+                for xx in 1..w {
+                    let q = xx as f32 * 0.15 + t * 0.4;
+                    let yy = (y + h / 2) as f32 + ((q).sin() * 0.6 + (q * 2.3 + 1.0).sin() * 0.4) * art_v * (h / 2 - 1) as f32;
+                    px.line(prev.0, prev.1, (x + xx) as f32, yy, INK);
+                    prev = ((x + xx) as f32, yy);
+                }
+            }
+            4 => {
+                // a sine that turns square
+                let k = 1.0 + art_v * 9.0;
+                let mut prev: Option<(f32, f32)> = None;
+                for xx in 0..w {
+                    let s0 = (xx as f32 / w as f32 * std::f32::consts::TAU).sin();
+                    let v = (s0 * k).tanh() / k.tanh();
+                    let yy = (y + h / 2) as f32 - v * (h / 2 - 1) as f32;
+                    if let Some((x0, y0)) = prev {
+                        px.line(x0, y0, (x + xx) as f32, yy, if art_v > 0.75 { RED } else { INK });
+                    }
+                    prev = Some(((x + xx) as f32, yy));
+                }
+            }
+            _ => {
+                let bw_ = w / 2 - 3;
+                let hd = ((1.0 - art_v) * (h - 2) as f32) as i32;
+                let hw = (art_v * (h - 2) as f32) as i32;
+                px.tone(x + 1, y + h - 1 - hd, bw_, hd, 0.35, INK);
+                px.fill(x + w / 2 + 2, y + h - 1 - hw, bw_, hw, RED);
+                tm(px, (x + 1 + bw_ / 2) as f32, (y + 3) as f32, "DRY", F::Micro, TXT2, Al::C);
+                tm(px, (x + w / 2 + 2 + bw_ / 2) as f32, (y + 3) as f32, "WET", F::Micro, TXT2, Al::C);
+            }
+        }) {
+            setv(s, j, nv);
+        }
+    }
+
+    // ---- where it sits
+    let (cy, ch) = (ty + th + 6, wy + wh - 4 - (ty + th + 6));
+    px.fill(ax, cy, aw, ch, PANEL);
+    px.rect(ax, cy, aw, ch, INK);
+    let mid = cy + ch / 2;
+    match stack {
+        None => {
+            // IN > PRE > layers > disc (LOOP) > POST > OUT, the chosen place red
+            let on = s.filt.on;
+            let pos = s.filt.pos as usize;
+            let xs = [ax + 30, ax + 120, ax + 230, ax + 340, ax + 470, ax + aw - 40];
+            tm(px, xs[0] as f32, mid as f32, "IN", F::Small, INK, Al::C);
+            tm(px, xs[5] as f32, mid as f32, "OUT", F::Small, INK, Al::C);
+            px.hline(xs[0] + 10, xs[5] - 14, mid, INK);
+            // layers block
+            px.fill(xs[2] - 30, mid - 9, 60, 18, WHITE);
+            px.rect(xs[2] - 30, mid - 9, 60, 18, INK);
+            tm(px, xs[2] as f32, mid as f32, "LAYERS", F::Small, INK, Al::C);
+            // the disc with its loop
+            let (dx, dy) = (xs[3] as f32, mid as f32);
+            for q in 0..3 {
+                ring(px, dx, dy, 6.0 + q as f32 * 3.0, INK);
+            }
+            px.line(dx + 14.0, dy - 6.0, dx + 14.0, dy - 12.0, INK);
+            px.hline(xs[3] - 14, xs[3] + 14, mid - 12, INK);
+            px.line(dx - 14.0, dy - 12.0, dx - 14.0, dy - 6.0, INK);
+            for (i, (bx, lab)) in [(xs[1], "PRE"), (xs[3], "LOOP"), (xs[4], "POST")].iter().enumerate() {
+                let (bx_, by_) = if i == 1 { (*bx - 16, mid - 20) } else { (*bx - 16, mid - 6) };
+                let sel = on && pos == i;
+                let r = hit(ui, ("fwh", i), bx_, by_, 32, 12);
+                px.fill(bx_, by_, 32, 12, if sel { RED } else if r.hovered() { WHITE } else { CHIP });
+                px.rect(bx_, by_, 32, 12, INK);
+                tm(px, (bx_ + 16) as f32, (by_ + 6) as f32, *lab, F::Small, if sel { WHITE } else { INK }, Al::C);
+                if r.hovered() {
+                    st.help = ["PRE: before everything. it shapes what gets onto the discs", "LOOP: inside every disc's echo loop. every repeat goes through it again", "POST: after everything. the classic sweep over all of it"][i].into();
+                }
+                if r.clicked() {
+                    s.filt.pos = i as u8;
+                    s.filt.on = true;
+                    s.touch();
+                }
+            }
+            tm(px, (ax + aw - 6) as f32, (cy + 6) as f32, "FREQ is automatable: \"Filter Freq\"", F::Micro, TXT2, Al::R);
+        }
+        Some(stk) => {
+            let below_disc = s.stacks()[stk as usize % 3].iter().take_while(|&&lid| Some(lid) != match tgt { FTarget::Layer(id) => Some(id), _ => None }).any(|&lid| s.find(lid).map(|l| l.ty == LType::Disc).unwrap_or(false));
+            let txt = if below_disc {
+                format!("this PIT sits above a DISC in stack {}: it is inside the disc's echo loop, every repeat passes it again (like the FILTER on LOOP)", stk + 1)
+            } else {
+                format!("this PIT sits in stack {} with no disc below it: it filters what goes on (like the FILTER on PRE or POST)", stk + 1)
+            };
+            tm(px, (ax + 8) as f32, mid as f32, &txt, F::Small, INK, Al::L);
         }
     }
 }

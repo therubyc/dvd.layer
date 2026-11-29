@@ -25,7 +25,7 @@ fn main() {
                 for i in 0..len {
                     let beat = i as f64 / spb;
                     let x = if beat < 12.0 { dvd_layer::demo_beat(beat, 120.0, sr) } else { [0.0; 2] };
-                    let y = e.tick(x, &Frame { beat, spb, depth: 0.55, resp_b: false, fill_hold: false, mx: 0.5, my: 0.5 }, beat);
+                    let y = e.tick(x, &Frame { beat, spb, depth: 0.55, resp_b: false, fill_hold: false, mx: 0.5, my: 0.5, ff: 0.5 }, beat);
                     if !y[0].is_finite() { nan += 1; }
                     pk = pk.max(y[0].abs());
                     sq += (y[0] * y[0]) as f64;

@@ -12,6 +12,7 @@ use std::sync::{Arc, RwLock};
 
 mod editor;
 pub mod engine;
+pub mod filter;
 pub mod fx;
 pub mod head;
 pub mod link;
@@ -47,6 +48,9 @@ pub struct LayerParams {
     pub morph_x: FloatParam,
     #[id = "morphy"]
     pub morph_y: FloatParam,
+    /// the FREQ of the FILTER (0.3), automatable
+    #[id = "ffreq"]
+    pub ffreq: FloatParam,
 }
 
 fn unit(name: &str, def: f32) -> FloatParam {
@@ -78,6 +82,12 @@ impl Default for LayerParams {
             bypass: BoolParam::new("Bypass", false).make_bypass(),
             morph_x: unit("Morph X", 0.5),
             morph_y: unit("Morph Y", 0.5),
+            ffreq: FloatParam::new("Filter Freq", 0.6, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_smoother(SmoothingStyle::Linear(20.0))
+                .with_value_to_string(Arc::new(|v| {
+                    let hz = crate::filter::Filt::hz(v);
+                    if hz >= 1000.0 { format!("{:.1} kHz", hz / 1000.0) } else { format!("{:.0} Hz", hz) }
+                })),
         }
     }
 }
@@ -234,7 +244,7 @@ impl Plugin for DvdLayer {
         let mut beat = if playing { tr.pos_beats().unwrap_or(self.free_beat) } else { self.free_beat };
         let inc = tempo / 60.0 / f64::from(self.sr);
         let p = &self.params;
-        let mut f = Frame { beat, spb: f64::from(self.sr) * 60.0 / tempo, depth: p.depth.value(), resp_b: p.resp_b.value(), fill_hold: p.fill.value(), mx: p.morph_x.value(), my: p.morph_y.value() };
+        let mut f = Frame { beat, spb: f64::from(self.sr) * 60.0 / tempo, depth: p.depth.value(), resp_b: p.resp_b.value(), fill_hold: p.fill.value(), mx: p.morph_x.value(), my: p.morph_y.value(), ff: p.ffreq.value() };
         let byp_t = if p.bypass.value() { 1.0 } else { 0.0 };
         let byp_step = 1.0 / (0.02 * self.sr);
         for mut frame in buffer.iter_samples() {
@@ -242,6 +252,7 @@ impl Plugin for DvdLayer {
             let mix = p.mix.smoothed.next() * (1.0 - self.byp);
             let gain = 1.0 + (p.gain.smoothed.next() - 1.0) * (1.0 - self.byp);
             f.mx = p.morph_x.smoothed.next();
+            f.ff = p.ffreq.smoothed.next();
             f.my = p.morph_y.smoothed.next();
             let mut it = frame.iter_mut();
             let (Some(l), Some(r)) = (it.next(), it.next()) else { continue };

@@ -54,6 +54,14 @@ target. DEPTH on the top bar scales all links, and a fill pushes them further.
 and hovering a source draws a cable to the values it moves. All rates sync to
 the host tempo.
 
+## New in 0.3.0: the filter
+
+- **FILTER** in the overview title bar: one filter for the whole sound. **PRE** (before everything), **LOOP** (inside every disc's echo loop: each repeat passes it again, so it sings, thins out or talks more every turn) or **POST** (after everything). FREQ is the automatable host parameter "Filter Freq". Off in old projects.
+- Four new filter characters, for the FILTER and for PIT layers: **HP**, **LADDER** (fat, resonant, whistles past RES 90), **VOWEL** (FREQ walks A E I O U), **MORPH** (LP > BP > HP, moved by DEPTH and DRIFT). LP, BP, COMB and HOLLOW sound exactly as before.
+- **FILTER laser** for the disc: every turn the echo goes one step further through a singing filter (CHANGE: darker, a band, or thinner).
+- **Filter ADVANCED** (EDIT on the FILTER, ADVANCED on a PIT layer): a cut through the disc whose outline is the real filter curve. Drag the red peak (FREQ across, RES up). The laser shows where the filter is right now, DRIVE glows where it hits, DRIFT leaves a trail. Below: the eight characters, the six values as pictures, and where the filter sits.
+- The mode tray slides when a layer has more than five modes.
+
 ## New in 0.2.3
 
 - Projects from 0.1.3: DEPTH past 70 no longer cracks their discs (0.1.3 did not), so they also sound the same with DEPTH high. Loading a preset turns the cracks back on.

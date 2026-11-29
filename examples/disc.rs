@@ -86,7 +86,7 @@ fn run(out: &str, name: &str, st: &State, bars: usize, drums: bool, change: Opti
             }
         }
         let x = if drums { dvd_layer::demo_beat(beat, bpm, sr) } else { phrase(beat, spb) };
-        let f = Frame { beat, spb, depth: 0.35, resp_b: false, fill_hold: false, mx: 0.5, my: 0.5 };
+        let f = Frame { beat, spb, depth: 0.35, resp_b: false, fill_hold: false, mx: 0.5, my: 0.5, ff: 0.5 };
         let y = e.tick(x, &f, beat);
         if !y[0].is_finite() || !y[1].is_finite() {
             bad += 1;

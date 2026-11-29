@@ -22,7 +22,7 @@ fn main() {
         for i in 0..n {
             let beat = i as f64 / spb;
             let x = dvd_layer::demo_beat(beat, 120.0, sr);
-            let f = Frame { beat, spb, depth: 0.55, resp_b: false, fill_hold: false, mx: 0.5, my: 0.5 };
+            let f = Frame { beat, spb, depth: 0.55, resp_b: false, fill_hold: false, mx: 0.5, my: 0.5, ff: 0.5 };
             let y = e.tick(x, &f, beat);
             sq += (y[0] * y[0]) as f64;
             sx += (x[0] * x[0]) as f64;

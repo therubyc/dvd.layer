@@ -46,7 +46,7 @@ fn run(out: &str, name: &str, st: &State, bars: usize, depth: f32, morph: bool) 
         let beat = i as f64 / spb;
         let x = dvd_layer::demo_beat(beat, 120.0, sr);
         let _ = morph;
-        let f = Frame { beat, spb, depth, resp_b: false, fill_hold: false, mx: 0.5, my: 0.5 };
+        let f = Frame { beat, spb, depth, resp_b: false, fill_hold: false, mx: 0.5, my: 0.5, ff: 0.5 };
         let y = e.tick(x, &f, beat);
         if !y[0].is_finite() {
             bad += 1;

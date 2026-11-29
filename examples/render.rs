@@ -80,7 +80,7 @@ fn main() {
         let (mut pk, mut sq) = (0.0f32, 0.0f64);
         for (i, x) in input.iter().enumerate() {
             let beat = i as f64 / spb;
-            let f = Frame { beat, spb, depth: 0.55, resp_b: beat >= 16.0, fill_hold: false, mx: 0.5, my: 0.5 };
+            let f = Frame { beat, spb, depth: 0.55, resp_b: beat >= 16.0, fill_hold: false, mx: 0.5, my: 0.5, ff: 0.5 };
             let y = e.tick(*x, &f, beat);
             pk = pk.max(y[0].abs()).max(y[1].abs());
             sq += (y[0] * y[0]) as f64;

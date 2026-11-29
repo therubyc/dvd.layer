@@ -10,6 +10,7 @@
 use crate::fx::{Ctx, Proc};
 use crate::head::Head;
 use crate::link::LinkSt;
+use crate::filter::Filt;
 use crate::spiral::Spiral;
 use crate::state::{free_ms, hash, is_val, spin_idx, LType, SPINB, Snap, DICE_DIVB, LFO_DIVB, MAX_LAYERS, MAX_LINKS, MPN, PER_STACK, STACKS, STEP_DIVB, dice_idx, lfo_idx, step_idx};
 use std::f64::consts::TAU;
@@ -77,6 +78,14 @@ pub struct Engine {
     pub disc: Box<Spiral>,
     /// the spirals of DISC layers, per proc (made when first needed)
     pub spirals: Vec<Option<Box<Spiral>>>,
+    /// THE FILTER (0.3): PRE, POST and one per disc for LOOP
+    pub filt_pre: Box<Filt>,
+    pub filt_post: Box<Filt>,
+    pub filt_loop: Vec<Box<Filt>>,
+    /// the filter's six values this sample (FREQ from the host)
+    fe: [f32; 6],
+    /// is there a disc for LOOP to sit in
+    has_disc: bool,
 }
 
 pub struct Frame {
@@ -87,6 +96,8 @@ pub struct Frame {
     pub fill_hold: bool,
     pub mx: f32,
     pub my: f32,
+    /// FILTER FREQ (host parameter)
+    pub ff: f32,
 }
 
 impl Engine {
@@ -141,6 +152,11 @@ impl Engine {
             spb: sr * 0.5,
             disc: Box::new(Spiral::new(sr)),
             spirals: (0..MAX_LAYERS).map(|_| None).collect(),
+            filt_pre: Box::new(Filt::new(sr, 101)),
+            filt_post: Box::new(Filt::new(sr, 102)),
+            filt_loop: (0..MAX_LAYERS).map(|p| Box::new(Filt::new(sr, 200 + p as i64))).collect(),
+            fe: [0.5; 6],
+            has_disc: false,
         }
     }
 
@@ -209,6 +225,7 @@ impl Engine {
                 self.slen[st] += 1;
             }
         }
+        self.has_disc = s.layers[..s.n].iter().any(|l| l.ty == LType::Disc);
         for i in 0..s.n {
             let l = &s.layers[i];
             let p = self.map[i];
@@ -419,6 +436,25 @@ impl Engine {
         y
     }
 
+    /// FILTER in LOOP: every echo of a disc goes through it again each turn
+    fn loop_filter(&mut self, p: usize, x: [f32; 2], c: &Ctx) -> [f32; 2] {
+        let fp = self.snap.filt;
+        if fp.on && fp.pos == 1 && p < MAX_LAYERS {
+            let e = self.fe;
+            let y = self.filt_loop[p].process(x, &e, fp.mode, c.t);
+            // in the loop the resonance would add up turn after turn: take back
+            // what the peak adds, so the echoes still die away
+            let g = match fp.mode {
+                0 | 5 | 6 | 7 => 1.0 - 0.65 * e[1] * e[5],
+                1 => 1.0 - 0.4 * e[1] * e[5],
+                _ => 1.0,
+            };
+            [y[0] * g, y[1] * g]
+        } else {
+            x
+        }
+    }
+
     /// a stack from layer `k` up, `x` going in
     fn chain(&mut self, st: usize, k: usize, x: [f32; 2], c: &Ctx) -> [f32; 2] {
         let mut y = x;
@@ -441,6 +477,7 @@ impl Engine {
                 let spb = c.spb as f32;
                 let turn_s = if l.sync { (SPINB[spin_idx(e[0])] * c.spb) as f32 } else { free_ms(e[0]) * 0.001 * self.sr };
                 let back = self.spirals[p].as_mut().map(|sp| sp.begin(y, &dp, c.beat, spb, turn_s)).unwrap_or([0.0; 2]);
+                let back = self.loop_filter(p, back, c);
                 let w = self.chain(st, k + 1, back, c);
                 let wet = self.spirals[p].as_mut().map(|sp| sp.end(y, w, &dp, c.beat, spb, e[4] * 2.0)).unwrap_or([0.0; 2]);
                 self.procs[p].follow_out(wet);
@@ -455,6 +492,7 @@ impl Engine {
             if self.snap.layers[i].ty == LType::Disc {
                 let sync = self.snap.layers[i].sync;
                 let r = self.procs[p].disc_read(&e, mode, sync, c);
+                let r = self.loop_filter(p, r, c);
                 let w = self.chain(st, k + 1, r, c);
                 self.procs[p].disc_write(y, w, &e, mode);
                 self.procs[p].follow_out(w);
@@ -496,9 +534,17 @@ impl Engine {
         for k in 0..self.snap.nl {
             self.las[k] += (self.la[k] - self.las[k]) * 0.002;
         }
+        let fp = self.snap.filt;
+        self.fe = fp.p;
+        self.fe[0] = f.ff;
+        let x = if fp.on && fp.pos == 0 { let e = self.fe; self.filt_pre.process(x, &e, fp.mode, c.t) } else { x };
         let mut out = self.route(x, &c, f);
         let dp = self.snap.disc;
         out = self.disc.tick(out, &dp, beat, f.spb as f32);
+        if fp.on && (fp.pos == 2 || (fp.pos == 1 && !self.has_disc)) {
+            let e = self.fe;
+            out = self.filt_post.process(out, &e, fp.mode, c.t);
+        }
         // no DC leaves the disc, and nothing much above full scale
         for ch in 0..2 {
             self.dc[ch] += (out[ch] - self.dc[ch]) * (60.0 / self.sr);

@@ -85,6 +85,8 @@ fn op(fc: f32, sr: f32) -> f32 {
 
 /// what one laser keeps between samples
 struct Laser {
+    /// FILTER laser (0.3)
+    svf: [crate::filter::Tpt; 2],
     lp: [f32; 2],
     hp: [f32; 2],
     ph: f32,
@@ -100,7 +102,7 @@ impl Laser {
     fn new(sr: f32, k: usize) -> Self {
         let ms = [11.3f32, 7.1, 4.3, 2.9];
         let mk = |c: usize| std::array::from_fn(|j| Ap::new((ms[j] * (1.0 + 0.07 * c as f32 + 0.03 * k as f32) * sr / 1000.0) as usize, 0.62));
-        Laser { lp: [0.0; 2], hp: [0.0; 2], ph: 0.0, sc_ex: 0.0, sc_prev: 0.0, sc_x: 1.0, ap: [mk(0), mk(1)], glow: 0.0 }
+        Laser { svf: Default::default(), lp: [0.0; 2], hp: [0.0; 2], ph: 0.0, sc_ex: 0.0, sc_prev: 0.0, sc_x: 1.0, ap: [mk(0), mk(1)], glow: 0.0 }
     }
 }
 
@@ -417,11 +419,24 @@ impl Spiral {
             2 => (9000.0, 40.0, 0.3),
             3 => (7500.0, 60.0, 0.0),
             4 => (10000.0, 40.0, 0.0),
+            6 => (16000.0, 20.0, 0.0),
             _ => (6500.0 - 2500.0 * amt, 60.0, 0.0),
+        };
+        // FILTER: a singing filter the echo passes every turn, so each repeat
+        // goes one step further: left darker (LP), middle a band, right thinner (HP)
+        let fl = if lp.kind == 6 {
+            let f = 220.0 * 2f32.powf(amt * 4.5);
+            Some(((std::f32::consts::PI * f / sr).tan(), 0.55))
+        } else {
+            None
         };
         let (kl, kh) = (op(lpf, sr), op(hpf, sr));
         for c in 0..2 {
             let mut v = y[c];
+            if let Some((g, k)) = fl {
+                let (l, b, h) = la.svf[c].run(v, g, k);
+                v = if amt < 0.5 { l * (1.0 - amt * 2.0) + b * k * amt * 2.0 } else { b * k * (2.0 - amt * 2.0) + h * (amt * 2.0 - 1.0) } * (0.95 + (amt - 0.5).max(0.0) * 0.7);
+            }
             if lp.kind == 5 {
                 let dry = v;
                 for a in la.ap[c].iter_mut() {

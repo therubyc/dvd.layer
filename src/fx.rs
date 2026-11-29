@@ -149,6 +149,8 @@ pub struct Proc {
     drift_tg: f32,
     drift_n: i64,
     comb_lp: [f32; 2],
+    /// PIT HP / LADDER / VOWEL / MORPH (0.3)
+    pub filt: Box<crate::filter::Filt>,
     // PIT HOLLOW / PHASE
     ap: [[f32; AP_N]; 2],
     apfb: [f32; 2],
@@ -206,6 +208,7 @@ impl Proc {
             drift_tg: 0.0,
             drift_n: -1,
             comb_lp: [0.0; 2],
+            filt: Box::new(crate::filter::Filt::new(sr, 0)),
             ap: [[0.0; AP_N]; 2],
             apfb: [0.0; 2],
             lfo: 0.0,
@@ -240,6 +243,7 @@ impl Proc {
         self.ty = ty;
         self.id = id;
         self.ring.clear();
+        self.filt.reset();
         self.noise = 0x1234_5678 ^ seed.wrapping_mul(2654435761);
         self.env_in = 0.0;
         self.env_out = 0.0;
@@ -423,6 +427,9 @@ impl Proc {
     }
 
     fn pit(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8, c: &Ctx) -> [f32; 2] {
+        if mode >= 4 {
+            return self.filt.process(x, e, mode, c.t);
+        }
         let sr = self.sr;
         let env = self.follow_in(x);
         // DRIFT: the filter wanders by itself

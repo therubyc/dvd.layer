@@ -1,6 +1,6 @@
 [package]
 name = "dvd_layer"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "A delay-centred layer toy: discs stacked in parallel columns, each layer a different effect, layers bend each other"

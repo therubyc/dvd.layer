@@ -91,7 +91,7 @@ static INFO: [TypeInfo; 7] = [
         kind: "multimode filter",
         col: [0x00, 0xaa, 0xaa],
         icon: "M1 5 H10 Q14 5 16 13 H23",
-        modes: &["LP", "BP", "COMB", "HOLLOW"],
+        modes: &["LP", "BP", "COMB", "HOLLOW", "HP", "LADDER", "VOWEL", "MORPH"],
         params: ["FREQ", "RES", "DEPTH", "DRIFT", "DRIVE", "MIX"],
         kinds: [K::Curve, K::Peak, K::Comb, K::Orbit, K::Fold, K::Mix],
         help: "PIT: filter from pit phase cancellation (pits are 1/4 wavelength deep). lp, bp, comb, hollow phase notch.",
@@ -406,6 +406,9 @@ pub struct State {
     /// a project from 0.1.3 or older: DEPTH past 70 does not crack the discs (they did not then)
     #[serde(default)]
     pub nocrack: bool,
+    /// THE FILTER (0.3), off in old projects
+    #[serde(default)]
+    pub filt: FiltP,
     #[serde(default = "Morph::from013")]
     pub morph: Morph,
     #[serde(default = "DiscP::old")]
@@ -440,6 +443,7 @@ impl Default for State {
             sel: 0,
             route: 0,
             nocrack: false,
+            filt: FiltP::default(),
             morph: Morph::default(),
             disc: DiscP::old(),
             dpre: 0,
@@ -995,6 +999,11 @@ impl State {
         let ids: Vec<u32> = self.layers.iter().map(|l| l.id).collect();
         self.links.retain(|c| ids.contains(&c.src) && ids.contains(&c.dst) && c.op < NOPS_ALL && c.pi < 6);
         self.route = self.route.min(ROUTES.len() as u8 - 1);
+        self.filt.pos = self.filt.pos.min(2);
+        self.filt.mode = self.filt.mode.min(7);
+        for v in self.filt.p.iter_mut() {
+            *v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
+        }
         self.morph.path.resize(MPN, [0.5, 0.5]);
         for p in self.morph.path.iter_mut() {
             for v in p.iter_mut() {
@@ -1031,6 +1040,7 @@ pub struct Snap {
     pub ms: Mods,
     pub sel: u32,
     pub ver: u64,
+    pub filt: FiltP,
     pub nocrack: bool,
     pub route: u8,
     pub mbars: u8,
@@ -1054,6 +1064,7 @@ impl Default for Snap {
             ver: 0,
             route: 0,
             nocrack: false,
+            filt: FiltP::default(),
             mbars: 0,
             mpath: [[0.5; 2]; MPN],
             disc: DiscP::old(),
@@ -1076,6 +1087,7 @@ impl Snap {
         self.ver = s.ver;
         self.route = s.route;
         self.nocrack = s.nocrack;
+        self.filt = s.filt;
         self.mbars = s.morph.bars;
         self.disc = s.disc;
         for (d, p) in self.mpath.iter_mut().zip(s.morph.path.iter()) {
@@ -1090,7 +1102,7 @@ impl Snap {
 // ------------------------------------------------------------------ the disc (0.2)
 
 pub const DISC_KINDS: [&str; 5] = ["CD-R", "DVD", "MINIDISC", "SCRATCHED", "BURNT"];
-pub const LASER_KINDS: [&str; 6] = ["CLEAN", "WORN", "SCRATCH", "PITCH", "REVERSE", "SMEAR"];
+pub const LASER_KINDS: [&str; 7] = ["CLEAN", "WORN", "SCRATCH", "PITCH", "REVERSE", "SMEAR", "FILTER"];
 /// how long one turn of the disc takes
 pub const SPINS: [&str; 8] = ["1/8", "1/8D", "1/4", "1/4D", "1/2", "1/2D", "1 BAR", "2 BAR"];
 pub const SPINB: [f64; 8] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0];
@@ -1123,6 +1135,23 @@ impl Layer {
         } else {
             self.ty.info().modes
         }
+    }
+}
+
+/// THE FILTER (0.3): one filter for the whole plugin, before everything (PRE),
+/// inside every disc's echo loop (LOOP) or after everything (POST).
+/// FREQ is the host parameter "Filter Freq"; p[0] is not used.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct FiltP {
+    pub on: bool,
+    pub pos: u8,
+    pub mode: u8,
+    pub p: [f32; 6],
+}
+
+impl Default for FiltP {
+    fn default() -> Self {
+        FiltP { on: false, pos: 1, mode: 5, p: [0.6, 0.55, 0.15, 0.1, 0.25, 1.0] }
     }
 }
 
