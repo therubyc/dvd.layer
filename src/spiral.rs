@@ -326,8 +326,12 @@ impl Spiral {
         for c in 0..2 {
             let inp = if p.lr == 1 { if c == 0 { (x[0] + x[1]) * 0.5 } else { 0.0 } } else { x[c] };
             let v = inp + back[c] * fb;
-            // nothing runs away: soft above 0.8
-            w[c] = if v.abs() < 0.8 { v } else { v.signum() * (0.8 + ((v.abs() - 0.8) / 0.7).tanh() * 0.7) };
+            // nothing runs away: soft above 0.8; when the feedback is past 1 the
+            // knee comes down so the howl stays warm instead of loud
+            let over = (fb - 1.0).max(0.0);
+            let th = 0.8 - over * 1.6;
+            let room = 0.7 - over * 1.2;
+            w[c] = if v.abs() < th { v } else { v.signum() * (th + ((v.abs() - th) / room).tanh() * room) };
         }
         let ord = Self::order(p);
         let mut y = w;

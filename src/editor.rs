@@ -1347,6 +1347,42 @@ fn selected(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
     let e = eps.get(&l.id).copied().unwrap_or(l.p[ab]);
     st.hurt_sel = vis.hurt_of(l.id);
     big_disc(px, st, s, &l, &e, ab, t);
+    // a disc is CLASSIC (the delay from 0.1, its modes CLEAN DIGI DIRTY SEEK) or
+    // SPIRAL (three lasers); ADVANCED opens the spiral (or a PIT's filter) big
+    {
+        let (bx, by) = (ST_X + SW - 4, BG_Y + 4);
+        let has_adv = (l.ty == LType::Disc && l.dk.on) || l.ty == LType::Pit;
+        let mut x = bx;
+        if has_adv {
+            let lab = "ADVANCED ▸";
+            let w = bw(lab, F::Label, 8);
+            x -= w;
+            let r = hit(ui, "advbig", x, by, w, 15);
+            let hot = r.hovered();
+            px.fill(x + 2, by + 2, w, 15, INK);
+            px.fill(x, by, w, 15, if hot { REDH } else { RED });
+            px.rect(x, by, w, 15, INK);
+            tm(px, (x + w / 2) as f32, (by + 8) as f32, lab, F::Label, WHITE, Al::C);
+            if hot {
+                st.help = if l.ty == LType::Pit { "ADVANCED: the filter big. drag its curve, pick one of eight characters".into() } else { "ADVANCED: the spiral disc big. the three lasers, the disc type, groove and feedback".into() };
+            }
+            if r.clicked() {
+                st.adv = true;
+            }
+            x -= 6;
+        }
+        if l.ty == LType::Disc {
+            for (i, (lab, help)) in [("SPIRAL", "SPIRAL: the disc with three lasers (CD-R, DVD, MINIDISC, SCRATCHED, BURNT). opens in ADVANCED"), ("CLASSIC", "CLASSIC: the first delay, with its modes CLEAN, DIGI, DIRTY and SEEK")].iter().enumerate() {
+                let w = bw(lab, F::Small, 4);
+                x -= w;
+                let on = (i == 0) == l.dk.on;
+                if btn(px, ui, st, &format!("eng{i}"), x, by + 3, w, 10, lab, if on { Sty::ChipRed } else { Sty::Chip }, help).clicked() && !on {
+                    s.set_disc_engine(l.id, i == 0);
+                }
+                x -= 2;
+            }
+        }
+    }
     settings(px, ui, st, s, &l, &e, ab, t, vis);
     // the mod sources open big
     let (ox, oy) = (ST_X + RX + 24, SE_Y + 2);
@@ -3283,13 +3319,9 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
     let turn = (beat.max(0.0) / tb).rem_euclid(1.0) as f32;
     let pk = st.dpeek_last;
 
-    // ---- the disc itself
+    // ---- the disc itself: the same coating as in the main window (its
+    // patterns move with the values), seen from the top on the dotted well
     let (bx, by, bwd, bh) = (wx + 4, wy + 14, 324, 350);
-    {
-        let mut b = Sub::new(px, bx, by, bwd, bh);
-        grid_bg(&mut b);
-    }
-    px.rect(bx, by, bwd, bh, INK);
     let (cx, cy) = ((bx + bwd / 2) as f32, (by + 150) as f32);
     let rr = 128.0f32;
     let rot = turn * TAU;
@@ -3297,37 +3329,39 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
     let pitch = (r1 - r0) / wind;
     let (age, wow, tone) = (e[3], e[2], e[5]);
     let fe = (dk.feel - 0.5) * 2.0;
-    // the face: a sheen that turns with the disc (TONE: how bright), CD-R dye, DVD two layers
     let ri = rr as i32 + 1;
+    {
+        let mut b = Sub::new(px, bx, by, bwd, bh);
+        for y in 0..bh {
+            for x in 0..bwd {
+                b.seti(x, y, if x % 8 == 4 && y % 8 == 4 { DOT } else { WELL });
+            }
+        }
+        let md = mode_name(&l, ab);
+        let lrot = st.rot.get(&l.id).copied().unwrap_or(0.0);
+        let (scx, scy, sr) = ((cx - bx as f32) as i32, (cy - by as f32) as i32, rr as i32);
+        view::disc(&mut b, scx, scy, sr, sr, 0, &l, md, lrot, &e, t, INK, false, true);
+        let crack = ((st.depth - 0.7) / 0.3).clamp(0.0, 1.0);
+        view::cracks(&mut b, scx, scy, sr, sr, l.seed, crack, st.hurt_sel, lrot, t, WELL);
+    }
+    px.rect(bx, by, bwd, bh, INK);
+    // TONE: a sheen that turns with the disc; BURNT: holes burned through
     for yy in -ri..=ri {
         for xx in -ri..=ri {
             let (fx, fy) = (xx as f32, yy as f32);
             let r = (fx * fx + fy * fy).sqrt();
-            if r > rr || r < 8.0 {
+            if r > rr - 2.0 || r < 24.0 {
                 continue;
             }
             let (gx, gy) = (cx as i32 + xx, cy as i32 + yy);
-            if r < 23.0 {
-                px.set(gx, gy, HUB);
-                continue;
-            }
             let a = fy.atan2(fx);
-            let sheen = 0.12 + 0.42 * tone;
-            let mut lv = 0.55 + sheen * (2.0 * (a - rot)).cos();
-            if kind == 0 && r > rr * 0.55 {
-                lv -= 0.18;
+            let sh = (2.0 * (a - rot)).cos();
+            if sh > 0.93 - tone * 0.12 && bay(gx, gy) < 0.25 + tone * 0.35 {
+                px.set(gx, gy, if pk == PK_TONE { RED } else { WHITE });
             }
-            if kind == 1 && ((r / 9.0) as i32) % 2 == 0 {
-                lv -= 0.08;
+            if kind == 4 && hash((gx / 7) as i64, (gy / 7) as i64, 4) < 0.08 {
+                px.set(gx, gy, WELL);
             }
-            if kind == 4 {
-                let h = hash((gx / 7) as i64, (gy / 7) as i64, 4);
-                if h < 0.12 {
-                    lv = -1.0;
-                }
-            }
-            let c = if lv > bay(gx, gy) { FACE } else if pk == PK_TONE && bay(gx, gy) < 0.2 { RED } else { WELL };
-            px.set(gx, gy, c);
         }
     }
     if kind == 2 {
@@ -3651,8 +3685,9 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
         setp(s, 0, v);
     }
     // TURNS (feedback): a small spiral
-    let tn_txt = if turns_now >= 99.0 { "∞".to_string() } else { format!("≈{}", turns_now.round()) };
-    if let Some(v) = tile(px, ui, st, "t_turns", tcell(1), y, tw3, th, "TURNS", &tn_txt, pv[1], PK_TURNS, "TURNS: how many turns an echo survives (feedback). at the top it never ends", &mut |px, x, y, w, h| {
+    let fbp = (DiscP::fb(e[1]) * 100.0).round();
+    let tn_txt = if fbp > 100.0 { format!("{fbp}% HOWL") } else if turns_now >= 99.0 { format!("{fbp}% ∞") } else { format!("{fbp}% ≈{}", turns_now.round()) };
+    if let Some(v) = tile(px, ui, st, "t_turns", tcell(1), y, tw3, th, "FEEDBACK", &tn_txt, pv[1], PK_TURNS, "FEEDBACK: how much of every turn comes back, and so how many turns an echo survives. past 100 the loop builds up and howls into the disc's saturation", &mut |px, x, y, w, h| {
         let (scx, scy) = ((x + w / 2) as f32, (y + h / 2) as f32);
         let wn = turns_now.round().clamp(1.0, 5.0);
         let rmax = (h as f32 / 2.0 - 1.0).min(w as f32 / 2.0 - 1.0);

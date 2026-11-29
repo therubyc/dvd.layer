@@ -952,6 +952,46 @@ impl State {
         self.touch();
     }
 
+    /// a DISC layer switches between CLASSIC (the 0.1 delay) and SPIRAL; the
+    /// character and the time are carried over as close as they go
+    pub fn set_disc_engine(&mut self, id: u32, spiral: bool) {
+        if let Some(l) = self.find_mut(id) {
+            if l.ty != LType::Disc || l.dk.on == spiral {
+                return;
+            }
+            for ab in 0..2 {
+                let m = l.mode[ab] as usize;
+                if spiral {
+                    // CLEAN > DVD, DIGI > MINIDISC, DIRTY > CD-R, SEEK > SCRATCHED
+                    l.mode[ab] = [1, 2, 0, 3][m.min(3)];
+                    let b = DIVB[div_idx(l.p[ab][0])];
+                    let k = (0..SPINB.len()).min_by(|&a, &c| (SPINB[a] - b).abs().total_cmp(&(SPINB[c] - b).abs())).unwrap_or(0);
+                    if l.sync {
+                        l.p[ab][0] = k as f32 / (SPINS.len() - 1) as f32;
+                    }
+                } else {
+                    // CD-R > DIRTY, DVD > CLEAN, MINIDISC > DIGI, SCRATCHED > SEEK, BURNT > DIRTY
+                    l.mode[ab] = [2, 0, 1, 3, 2][m.min(4)];
+                    let b = SPINB[spin_idx(l.p[ab][0])];
+                    let k = (0..DIVB.len()).min_by(|&a, &c| (DIVB[a] - b).abs().total_cmp(&(DIVB[c] - b).abs())).unwrap_or(0);
+                    if l.sync {
+                        l.p[ab][0] = k as f32 / (DIVS.len() - 1) as f32;
+                    }
+                }
+            }
+            if spiral {
+                if l.dk.las == DiscP::old().las && l.dk.turns == DiscP::old().turns && !l.dk.on {
+                    l.dk = DiscP::default();
+                }
+                l.dk.on = true;
+                l.dk.kind = l.mode[0];
+            } else {
+                l.dk.on = false;
+            }
+        }
+        self.touch();
+    }
+
     pub fn pat_len(&self) -> usize {
         self.pat.iter().filter(|&&v| v != 0).count()
     }
@@ -1210,8 +1250,17 @@ impl DiscP {
         let g = fb * (0.97 - self.age * 0.12);
         (0.02f32.ln() / g.max(0.01).ln()).clamp(1.0, 99.0)
     }
+    /// the feedback gain. past 85 it goes over 1: the loop builds up and
+    /// runs into the disc's saturation (like a tape echo that starts to howl)
     pub fn fb(turns: f32) -> f32 {
-        turns.clamp(0.0, 1.0).powf(0.6) * 1.02
+        let t = turns.clamp(0.0, 1.0);
+        let k = 0.85f32;
+        if t <= k {
+            t.powf(0.6) * 1.02
+        } else {
+            let a = k.powf(0.6) * 1.02;
+            a + (1.22 - a) * ((t - k) / (1.0 - k)).powf(1.3)
+        }
     }
 }
 

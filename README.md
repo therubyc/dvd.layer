@@ -54,6 +54,13 @@ target. DEPTH on the top bar scales all links, and a fill pushes them further.
 and hovering a source draws a cable to the values it moves. All rates sync to
 the host tempo.
 
+## New in 0.3.1
+
+- **Every DISC layer is CLASSIC or SPIRAL**, switched right on its disc. CLASSIC is the first delay with its modes CLEAN, DIGI, DIRTY and SEEK; SPIRAL is the disc with three lasers. Character and time are carried over when you switch.
+- **ADVANCED** is a big red button on the disc (SPIRAL discs and PIT layers), and only one way to look at it: the normal view stays.
+- The ADVANCED disc wears the same coating as the main window, moving with the values.
+- **FEEDBACK** (the old TURNS) goes past 100: the loop builds up and howls into the disc's saturation, like a tape echo. Up to 85 nothing changed.
+
 ## New in 0.3.0: the filter
 
 - **FILTER** in the overview title bar: one filter for the whole sound. **PRE** (before everything), **LOOP** (inside every disc's echo loop: each repeat passes it again, so it sings, thins out or talks more every turn) or **POST** (after everything). FREQ is the automatable host parameter "Filter Freq". Off in old projects.

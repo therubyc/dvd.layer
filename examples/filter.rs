@@ -127,6 +127,12 @@ fn main() {
     let dub = disc_state(&dp("DUB SPACE"));
     go("disc-no-filter", &tape, false, &|_| 0.5);
     go("dub-no-filter", &dub, false, &|_| 0.5);
+    let mut howl = dp("CD-R TAPE");
+    howl.turns = 0.96;
+    go("feedback-howl", &disc_state(&howl), false, &|_| 0.5);
+    let mut howl2 = dp("DUB SPACE");
+    howl2.turns = 1.0;
+    go("feedback-howl-loop-ladder", &with_filter(disc_state(&howl2), 1, 5, [0.0, 0.6, 0.1, 0.2, 0.3, 1.0]), false, &|t| 0.3 + 0.5 * t);
     // LOOP: every echo goes through the filter again
     go("loop-ladder-sings", &with_filter(tape.clone(), 1, 5, [0.0, 0.82, 0.1, 0.1, 0.3, 1.0]), false, &|_| 0.52);
     go("loop-hp-thins-out", &with_filter(tape.clone(), 1, 4, [0.0, 0.35, 0.0, 0.0, 0.1, 1.0]), false, &|_| 0.42);
