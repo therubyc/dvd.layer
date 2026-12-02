@@ -12,6 +12,26 @@ Part of the DVD release. Sister of dvd.fx, dvd.read and dvd.vox. Rust +
 Windows x64 (Linux/macOS build from source). No latency except SMEAR (spectral,
 about 23 ms at 44.1 kHz, not reported to the host).
 
+## Install the VST3 on macOS
+
+1. Quit your DAW and unzip the macOS download. In Finder, press **Shift–Command–G** (Go to Folder), paste `~/Library/Audio/Plug-Ins/VST3`, and press Return. If `VST3` does not exist yet, run `mkdir -p "$HOME/Library/Audio/Plug-Ins/VST3"` in Terminal and try again.
+2. Copy the whole `dvd.layer.vst3` bundle into `VST3`.
+3. If macOS blocks your trusted dvd.layer build, open **Terminal** and run these commands on the installed copy. `xattr` removes the download quarantine from that bundle, and `codesign` gives it a local ad-hoc signature.
+
+   ```sh
+   plugin="$HOME/Library/Audio/Plug-Ins/VST3/dvd.layer.vst3"
+   xattr -dr com.apple.quarantine "$plugin"
+   codesign --force --sign - "$plugin"
+   codesign --verify --deep --verbose "$plugin"
+   ```
+
+   If `xattr` reports that `com.apple.quarantine` is missing, continue with `codesign`.
+4. Open your DAW and rescan plug-ins if needed. In Ableton Live, enable **VST3 System Folders** in **Settings → Plug-Ins**.
+
+The path with `~` is for your account. The shared VST3 folder is `/Library/Audio/Plug-Ins/VST3`. If you installed there, use the shared path in the `plugin` line. Changes there can require administrator privileges.
+
+**Pin the folder for next time.** In Finder, press **Shift–Command–G** and open `~/Library/Audio/Plug-Ins`. Drag the `VST3` folder from the window into **Favorites** in the left sidebar. [Apple’s Finder sidebar guide](https://support.apple.com/en-euro/guide/mac-help/mchl83c9e8b8/mac)
+
 ## Layers
 
 | Layer | Modes | Values | What it is |
