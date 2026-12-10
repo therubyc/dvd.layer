@@ -75,6 +75,14 @@ target. DEPTH on the top bar scales all links, and a fill pushes them further.
 and hovering a source draws a cable to the values it moves. All rates sync to
 the host tempo.
 
+## New in 0.4.1: tame feedback
+
+- **LOOP GUARD.** Layers inside a disc's echo loop (a resonant PIT, DRIVE, a VOWEL or LADDER peak) colour the echo but can no longer make it louder turn after turn. Before, a PIT above a DISC ran away even at FEEDBACK 50.
+- **RING** no longer howls by itself: what goes round again may not be louder than what went in.
+- Projects saved with 0.1.3 sound exactly as before (the guard stays off for their CLASSIC discs). Intended howl (FEEDBACK past 85 on a SPIRAL disc, past 95 on a CLASSIC one) is still there.
+- **BANDS** shows LOW / MID / HIGH with the crossover big on top of each stack instead of under the discs; RING's return is labelled bigger.
+- `examples/runaway.rs`: stress test (presets x routes, DISC + PIT in all modes): input stops after 8 bars, the tail must die.
+
 ## New in 0.4.0: GRAB
 
 - **GRAB**, the eighth layer: it catches a hit and plays it back on **16 steps**. Every step is a rest, one hit, or a **ratchet** of 2, 3 or 4. Put it above a DISC and the ratchets fall into the echo.

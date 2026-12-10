@@ -41,9 +41,9 @@ fn main() {
             s.sanitize();
             let v = render(&s);
             let b = std::fs::read(&bp).unwrap();
-            let mut md = 0f32; let mut rms = 0f64;
-            for (k, c) in b.chunks(4).enumerate() { let o = f32::from_le_bytes(c.try_into().unwrap()); md = md.max((o - v[k]).abs()); rms += (o as f64).powi(2); }
-            println!("{i} {:<16} max diff {:.2e}  (rms {:.3})", PRESETS[i].name, md, (rms / v.len() as f64).sqrt());
+            let mut md = 0f32; let mut rms = 0f64; let mut dr = 0f64;
+            for (k, c) in b.chunks(4).enumerate() { let o = f32::from_le_bytes(c.try_into().unwrap()); md = md.max((o - v[k]).abs()); rms += (o as f64).powi(2); dr += ((o - v[k]) as f64).powi(2); }
+            println!("{i} {:<16} max diff {:.2e}  (rms {:.3}, diff rms {:.4})", PRESETS[i].name, md, (rms / v.len() as f64).sqrt(), (dr / v.len() as f64).sqrt());
         }
     }
 }
