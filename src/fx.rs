@@ -140,6 +140,8 @@ pub struct Proc {
     wear_chunk: i64,
     fb_lp: [f32; 2],
     fb_hp: [f32; 2],
+    /// LOOP GUARD: the layers inside this disc's loop may not make the echo louder
+    pub guard: crate::guard::Guard,
     digi: [f32; 2],
     digi_lp: [f32; 2],
     digi_ph: f32,
@@ -219,6 +221,7 @@ impl Proc {
             wear_chunk: -1,
             fb_lp: [0.0; 2],
             fb_hp: [0.0; 2],
+            guard: crate::guard::Guard::new(sr),
             digi: [0.0; 2],
             digi_lp: [0.0; 2],
             digi_ph: 0.0,
@@ -286,6 +289,7 @@ impl Proc {
         self.wear_g = 1.0;
         self.fb_lp = [0.0; 2];
         self.fb_hp = [0.0; 2];
+        self.guard.reset();
         self.digi = [0.0; 2];
         self.digi_lp = [0.0; 2];
         self.svf = [Svf::default(); 2];

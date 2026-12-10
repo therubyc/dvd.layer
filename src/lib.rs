@@ -14,6 +14,7 @@ mod editor;
 pub mod engine;
 pub mod filter;
 pub mod fx;
+pub mod guard;
 pub mod head;
 pub mod link;
 pub mod px;

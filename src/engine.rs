@@ -69,6 +69,7 @@ pub struct Engine {
     ring: Vec<[f32; 2]>,
     rw: usize,
     ring_lp: [f32; 2],
+    ring_guard: crate::guard::Guard,
     band: [[f32; 2]; 2],
     swg: [f32; STACKS],
     pub sw_on: usize,
@@ -145,6 +146,7 @@ impl Engine {
             ring: vec![[0.0; 2]; 1 << 17],
             rw: 0,
             ring_lp: [0.0; 2],
+            ring_guard: crate::guard::Guard::new(sr),
             band: [[0.0; 2]; 2],
             swg: [1.0; STACKS],
             sw_on: 0,
@@ -479,6 +481,10 @@ impl Engine {
                 let back = self.spirals[p].as_mut().map(|sp| sp.begin(y, &dp, c.beat, spb, turn_s)).unwrap_or([0.0; 2]);
                 let back = self.loop_filter(p, back, c);
                 let w = self.chain(st, k + 1, back, c);
+                // the layers in the loop colour the echo, they do not make it louder
+                let k = 0.7f32;
+                let lim = (k / crate::state::DiscP::fb(dp.turns).max(0.01)).max(1.0);
+                let w = self.procs[p].guard.run(back, w, lim);
                 let wet = self.spirals[p].as_mut().map(|sp| sp.end(y, w, &dp, c.beat, spb, e[4] * 2.0)).unwrap_or([0.0; 2]);
                 self.procs[p].follow_out(wet);
                 let wet = self.post(i, wet);
@@ -494,6 +500,8 @@ impl Engine {
                 let r = self.procs[p].disc_read(&e, mode, sync, c);
                 let r = self.loop_filter(p, r, c);
                 let w = self.chain(st, k + 1, r, c);
+                // (a project from 0.1.3 keeps its exact sound: no guard there)
+                let w = if self.snap.nocrack { w } else { self.procs[p].guard.run(r, w, (0.85 / (e[1] * 1.05).max(0.01)).max(1.0)) };
                 self.procs[p].disc_write(y, w, &e, mode);
                 self.procs[p].follow_out(w);
                 let w = self.post(i, w);
@@ -595,12 +603,16 @@ impl Engine {
                         y[ch] += (self.ring_lp[ch] * 0.6).tanh();
                     }
                 }
+                let yin = y;
                 for &st in &on[..n] {
                     y = self.chain(st, 0, y, c);
                 }
                 if ring {
+                    // what goes round again may not be louder than what went in
+                    // (the discs in the stacks used to stack up their echoes here)
+                    let g = self.ring_guard.run(yin, y, 0.8);
                     self.rw = (self.rw + 1) % self.ring.len();
-                    self.ring[self.rw] = y;
+                    self.ring[self.rw] = g;
                 }
                 y
             }
