@@ -359,6 +359,100 @@ pub struct Layer {
     /// GRAB (0.4): the 16 steps (0 rest, 1 hit, 2..4 ratchet)
     #[serde(default = "grab_pat0")]
     pub gp: [u8; 16],
+    /// ADVANCED extras (0.5), what they mean depends on the type (see XTRA).
+    /// 0 everywhere = the layer sounds exactly as before 0.5
+    #[serde(default)]
+    pub xa: [f32; 4],
+    /// ADVANCED patterns (0.5): SCRAMBLE steps, LOOP notes, BURN curve, SMEAR delays (+ 16..31 freeze)
+    #[serde(default = "xp0")]
+    pub xp: [i8; 32],
+}
+
+pub fn xp0() -> [i8; 32] {
+    [0; 32]
+}
+
+/// the extras of each type on its ADVANCED page: (name, help). Empty = none
+pub fn xtra(l: &Layer) -> &'static [(&'static str, &'static str)] {
+    match l.ty {
+        LType::Scramble => &[
+            ("PATTERN", "PATTERN: left = the dice decide every slice (as before), right = your 16 step pattern plays"),
+            ("REVERSE", "REVERSE: chance a scrambled slice plays backwards"),
+        ],
+        LType::Loop => &[
+            ("NOTES", "NOTES: left = the mode picks the pitch (as before), right = your 8 notes play, one per slice"),
+            ("REACH", "REACH: how far back the slice is grabbed (up to two beats more)"),
+        ],
+        LType::Burn => &[
+            ("OWN CURVE", "OWN CURVE: left = the mode's curve, right = the curve you drew"),
+            ("PRE CUT", "PRE CUT: cuts the lows before the burn, so it stays tight"),
+        ],
+        LType::Phase => &[
+            ("SHAPE", "SHAPE: how the sweep moves: SINE (as before), TRIANGLE, DICE (random glides), STEPS"),
+            ("SYNC", "SYNC: FREE uses RATE, or the sweep locks to the bar"),
+        ],
+        LType::Smear => &[
+            ("DRAWN", "DRAWN: left = TILT and SPREAD set each band's delay (as before), right = the delays you drew"),
+        ],
+        LType::Disc if !l.dk.on => &[
+            ("GLIDE", "GLIDE: how slowly a new TIME is reached. left = the mode decides (as before), right = up to two seconds of tape slide"),
+            ("DIGI GRIT", "DIGI GRIT: DIGI only: fewer bits and a lower rate on every repeat"),
+            ("PING", "PING: every repeat jumps to the other side"),
+        ],
+        _ => &[],
+    }
+}
+pub const PHASE_SHAPES: [&str; 4] = ["SINE", "TRIANGLE", "DICE", "STEPS"];
+pub const PHASE_SYNC: [&str; 7] = ["FREE", "4 BAR", "2 BAR", "1 BAR", "1/2", "1/4", "1/8"];
+pub const PHASE_SYNCB: [f64; 7] = [0.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5];
+pub fn qidx(v: f32, n: usize) -> usize {
+    (v.clamp(0.0, 1.0) * (n - 1) as f32).round() as usize
+}
+/// SCRAMBLE: the slice lengths in beats
+pub const SCR_SLICES: [f64; 6] = [1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125];
+pub const SCR_SLICE_N: [&str; 6] = ["1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"];
+/// SCRAMBLE: what slice `sl` does: (scrambled, the way 0..3 = STUTTER SWAP XOR HOLD, gate, from your pattern).
+/// The same for the sound, the page and the disc
+pub fn scr_step(sl: i64, e: &[f32; 6], mode: u8, xa: &[f32; 4], xp: &[i8; 32], id: u32) -> (bool, u8, bool, bool) {
+    let sd = id as i64 * 17 + 3;
+    let gate = hash(sl, 9, sd) < e[5] * 0.5;
+    if xa[0] > 0.0 && hash(sl, 31, sd) < xa[0] {
+        let v = xp[sl.rem_euclid(16) as usize].clamp(0, 4) as u8;
+        return (v > 0, v.max(1) - 1, gate, true);
+    }
+    (hash(sl, 1, sd) < e[1] + 0.1, mode, gate, false)
+}
+/// LOOP: the semitones of slice `seg` (and if it came from your notes)
+pub fn loop_semis(seg: i64, e: &[f32; 6], mode: u8, xa: &[f32; 4], xp: &[i8; 32], id: u32) -> (f32, bool) {
+    let sd = id as i64 * 31 + 7;
+    if xa[0] > 0.0 && hash(seg, 32, sd) < xa[0] {
+        return (xp[seg.rem_euclid(8) as usize].clamp(-24, 24) as f32, true);
+    }
+    let h3 = hash(seg, 5, sd);
+    let semis = match mode {
+        0 => (e[0] * 24.0).round(),
+        1 => -(e[0] * 24.0).round(),
+        2 => ((e[0] - 0.5) * 24.0).round(),
+        _ => {
+            let cc = [0.0, 1.0, 0.5, -0.5, 0.25, -1.0, 0.75, -0.25][((h3 * 8.0) as usize).min(7)];
+            (e[0] * 24.0 * cc).round()
+        }
+    };
+    (semis, false)
+}
+/// BURN: the own curve at |x| (0..1), from 8 points (0..127) through the origin
+pub fn burn_curve(xp: &[i8; 32], x: f32) -> f32 {
+    let a = x.abs().min(1.0) * 8.0;
+    let i = (a.floor() as usize).min(7);
+    let y0 = if i == 0 { 0.0 } else { xp[i - 1].max(0) as f32 / 127.0 };
+    let y1 = xp[i].max(0) as f32 / 127.0;
+    let y = y0 + (y1 - y0) * (a - i as f32);
+    y.copysign(x)
+}
+/// SMEAR: which of the 16 drawn bands an FFT bin belongs to (log spaced)
+pub fn smear_band(k: usize, nb: usize) -> usize {
+    let q = ((k.max(1) as f32).ln() / (nb as f32).ln()).clamp(0.0, 0.9999);
+    (q * 16.0) as usize
 }
 
 fn yes() -> bool {
@@ -367,7 +461,7 @@ fn yes() -> bool {
 
 impl Default for Layer {
     fn default() -> Self {
-        Layer { id: 0, ty: LType::Disc, stack: 0, mode: [0; 2], p: [[0.5; 6]; 2], mods: [Route::default(); 6], seed: 1, sync: true, mc: [[0.5; 6]; 4], dk: DiscP::old(), gp: grab_pat0() }
+        Layer { id: 0, ty: LType::Disc, stack: 0, mode: [0; 2], p: [[0.5; 6]; 2], mods: [Route::default(); 6], seed: 1, sync: true, mc: [[0.5; 6]; 4], dk: DiscP::old(), gp: grab_pat0(), xa: [0.0; 4], xp: xp0() }
     }
 }
 
@@ -809,7 +903,7 @@ impl State {
         let seed = (r.f() * 9999.0) as u32;
         let mb = if r.f() < 0.4 { r.n(ty.nmodes()) as u8 } else { mode };
         let mc = Self::corners(&mut r);
-        self.layers.push(Layer { id, ty, stack, mode: [mode.min(ty.nmodes() as u8 - 1), mb], p: [pa, pb], mods: [Route::default(); 6], seed, sync: true, mc, dk: DiscP::default(), gp: grab_pat0() });
+        self.layers.push(Layer { id, ty, stack, mode: [mode.min(ty.nmodes() as u8 - 1), mb], p: [pa, pb], mods: [Route::default(); 6], seed, sync: true, mc, dk: DiscP::default(), gp: grab_pat0(), xa: [0.0; 4], xp: xp0() });
         Some(id)
     }
 
@@ -1025,6 +1119,9 @@ impl State {
             if l.ty != t {
                 l.ty = t;
                 l.mode = [0, 0];
+                // the extras belong to the old type
+                l.xa = [0.0; 4];
+                l.xp = xp0();
                 if t == LType::Disc && !l.dk.on {
                     l.dk = DiscP::default();
                 }
@@ -1040,6 +1137,7 @@ impl State {
             if l.ty != LType::Disc || l.dk.on == spiral {
                 return;
             }
+            l.xa = [0.0; 4];
             for ab in 0..2 {
                 let m = l.mode[ab] as usize;
                 if spiral {
@@ -1086,6 +1184,9 @@ impl State {
                 for v in l.p[ab].iter_mut() {
                     *v = if v.is_finite() { cl(*v) } else { 0.5 };
                 }
+            }
+            for v in l.xa.iter_mut() {
+                *v = if v.is_finite() { cl(*v) } else { 0.0 };
             }
             for m in l.mods.iter_mut() {
                 if m.src as usize > NSRC {
