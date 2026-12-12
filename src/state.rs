@@ -472,6 +472,10 @@ pub struct State {
     /// FILL button presses
     #[serde(skip)]
     pub fill_tick: u32,
+    /// just read from a saved project or preset: the host parameter values
+    /// that came with it are not moves (the plugin clears this)
+    #[serde(skip, default = "yes")]
+    pub loaded: bool,
 }
 
 impl Default for State {
@@ -497,6 +501,7 @@ impl Default for State {
             page: 0,
             ver: 1,
             fill_tick: 0,
+            loaded: false,
         };
         s.build_preset(DEFAULT_PRESET);
         s

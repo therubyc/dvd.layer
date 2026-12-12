@@ -72,6 +72,8 @@ enum Menu {
 }
 
 struct Ui {
+    /// host parameters in a gesture (begun, not yet ended)
+    hgest: Vec<usize>,
     tex: Option<TextureHandle>,
     img: ColorImage,
     px: Px,
@@ -139,6 +141,7 @@ struct Peek {
 
 pub fn create(params: Arc<LayerParams>, vis: Arc<Vis>) -> Option<Box<dyn Editor>> {
     let st = Ui {
+        hgest: Vec::new(),
         tex: None,
         img: ColorImage::new([LW, LH], Color32::BLACK),
         px: Px::new(),
@@ -390,6 +393,9 @@ fn draw(ui: &mut egui::Ui, setter: &ParamSetter, params: &LayerParams, vis: &Vis
         Err(_) => return,
     };
     let ver0 = s.ver;
+    // to tell the host what changed this frame
+    let s0 = s.clone();
+    let hgen0: Vec<u32> = vis.hgen.iter().map(|g| g.load(Ordering::Acquire)).collect();
     #[cfg(feature = "demo")]
     demo_setup(&mut s, setter, params, st, t);
 
@@ -486,10 +492,18 @@ fn draw(ui: &mut egui::Ui, setter: &ParamSetter, params: &LayerParams, vis: &Vis
     }
 
     if s.ver != ver0 {
+        host_sync(&mut s, s0, &hgen0, setter, params, vis, st, ab);
         if let Ok(mut g) = params.state.write() {
             let tick = g.fill_tick.max(s.fill_tick);
             *g = s;
             g.fill_tick = tick;
+        }
+    }
+
+    // a gesture ends when the mouse lets go
+    if !st.hgest.is_empty() && !ui.input(|i| i.pointer.any_down()) {
+        for i in st.hgest.drain(..) {
+            params.host.ps[i].end(setter);
         }
     }
 
@@ -513,6 +527,34 @@ fn draw(ui: &mut egui::Ui, setter: &ParamSetter, params: &LayerParams, vis: &Vis
         painter.text(Pos2::new(tx.x * 2.0, tx.y * 2.0), al, &tx.s, font(tx.f), col(tx.c));
     }
     st.px = px;
+}
+
+/// The window changed the State: host parameters the audio thread took over
+/// during this frame win over the window's older copy, then every value the
+/// window changed goes to the host (so MIDI learn and automation see it).
+#[allow(clippy::too_many_arguments)]
+fn host_sync(s: &mut State, mut s0: State, hgen0: &[u32], setter: &ParamSetter, params: &LayerParams, vis: &Vis, st: &mut Ui, ab: usize) {
+    use crate::host::{get, set, slot_id, GLOBAL};
+    let h = &params.host;
+    for i in 0..h.ps.len() {
+        let d = &h.ds[i];
+        let same = d.slot == GLOBAL || slot_id(&mut s0, d.slot) == slot_id(s, d.slot);
+        let changed = same && matches!((get(&mut s0, d, ab), get(s, d, ab)), (Some(a), Some(b)) if (a - b).abs() > 1e-6);
+        if changed {
+            // you turned it: the host hears about it
+            let Some(b) = get(s, d, ab) else { continue };
+            if !st.hgest.contains(&i) {
+                h.ps[i].begin(setter);
+                st.hgest.push(i);
+            }
+            h.ps[i].set(setter, b);
+        } else if let (Some(g), Some(&g0)) = (vis.hgen.get(i), hgen0.get(i)) {
+            // the host moved it while this frame was drawn: keep the host's value
+            if g.load(Ordering::Acquire) != g0 {
+                set(s, d, ab, vis.hv[i].load(Ordering::Relaxed));
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------ top bar

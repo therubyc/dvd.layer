@@ -190,8 +190,24 @@ GROOVE: SWING, FEEL (early/late per turn, it adds up), L/R (SAME, PING, OFFSET, 
   fine, double click = middle). Click TIME on DISC to switch SYNC / MS.
 - Bottom line: what you are hovering.
 
-Host parameters: Depth, Response B, Fill (hold), Mix, Gain. The layers and links
-are saved with the project.
+Host parameters: Depth, Response B, Fill (hold), Mix, Output, Bypass, Morph X/Y,
+Filter Freq, and since 0.4.2 every other value of the window, so all of it can
+be MIDI mapped and automated (in Ableton: Configure, then touch the value in the
+window, or MIDI Map on the device):
+
+- **Layer slots** `1-1` .. `3-4`: stack 1..3, position 1..4 counted from the
+  bottom. Whatever layer sits there: `Knob 1..6` (the six displays, in the order
+  of the window: on a SMEAR `Knob 4` is FEEDBACK, on a DISC `Knob 2`), `Mode`,
+  `Mod 1..6` (mod amount per value), and for a DISC with ADVANCED `Disc Swing`,
+  `Disc Feel`, `Disc Stereo`, `Laser 1..3 Pos / Kind / Level / Amount`.
+  A knob edits the side that plays right now (A or B), like the window.
+- **Global**: Filter On / Position / Mode / Res / Depth / Drift / Drive / Mix,
+  Route, Fill Every, A/B Pattern, LFO1/2 Rate / Shape / Phase, Step Rate / Length,
+  Follow Gain / Release, Dice Rate / Glide, Interference 1..12 Amount.
+
+The project keeps its own values: a host parameter only acts when it moves, so
+old projects load exactly as before. The layers and links are saved with the
+project.
 
 ## Build
 
