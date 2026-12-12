@@ -37,6 +37,11 @@ pub struct Smear {
     noise: u32,
     /// band energies for the display (0..1, 16 bands)
     pub bands: [f32; 16],
+    /// ADVANCED (0.5): how much the drawn delays replace TILT/SPREAD, the drawn
+    /// delays (0..15, in frames) and frozen bands (16..31)
+    pub drawn: f32,
+    pub xp: [i8; 32],
+    band_of: Vec<u8>,
 }
 
 impl Smear {
@@ -66,6 +71,9 @@ impl Smear {
             frozen: vec![false; NB],
             noise: 1,
             bands: [0.0; 16],
+            drawn: 0.0,
+            xp: [0; 32],
+            band_of: (0..NB).map(|k| crate::state::smear_band(k, NB) as u8).collect(),
         }
     }
 
@@ -125,7 +133,7 @@ impl Smear {
         // which bands are frozen (they keep their magnitude and roll on)
         for k in 0..NB {
             let g = (k / gs) * gs;
-            let f = frz > 0.03 && self.rnd2[g.min(NB - 1)] < frz;
+            let f = (frz > 0.03 && self.rnd2[g.min(NB - 1)] < frz) || self.xp[16 + self.band_of[k] as usize] != 0;
             if f && !self.frozen[k] {
                 for ch in 0..2 {
                     let v = self.yh[ch][((t + H - 1) % H) * NB + k];
@@ -149,7 +157,12 @@ impl Smear {
                 let g = ((k / gs) * gs + gs / 2).min(NB - 1);
                 let frac = g as f32 / NB as f32;
                 let tilt = if slope > 0.0 { slope * frac } else { -slope * (1.0 - frac) };
-                let d = (1.0 + (MAXD * tilt + self.rnd[g] * e[1] * 40.0).round()).clamp(1.0, (H - 1) as f32) as usize;
+                let mut df = MAXD * tilt + self.rnd[g] * e[1] * 40.0;
+                if self.drawn > 0.0 {
+                    let own = self.xp[self.band_of[g] as usize].clamp(0, 46) as f32;
+                    df += (own - df) * self.drawn;
+                }
+                let d = (1.0 + df.round()).clamp(1.0, (H - 1) as f32) as usize;
                 let tp = (t + H - d) % H;
                 let src = if mode == 2 { (k as i32 - sh).clamp(0, NB as i32 - 1) as usize } else { k };
                 let mut v = self.xh[ch][tp * NB + k] + self.yh[ch][tp * NB + src] * fb;
@@ -157,7 +170,9 @@ impl Smear {
                     // a frozen band holds the loudest it has heard and rolls on
                     let nz = self.nz();
                     self.fph[ch][k] += PI * k as f32 * HOP as f32 * 2.0 / N as f32 + (nz - 0.5) * 0.4;
-                    self.fmag[ch][k] = (self.fmag[ch][k] * (1.0 - (1.0 - frz) * 0.02)).max(self.xh[ch][t * NB + k].norm() * 0.5);
+                    // a band frozen on the page holds like FREEZE at 97
+                    let fz = if self.xp[16 + self.band_of[k] as usize] != 0 { frz.max(0.97) } else { frz };
+                    self.fmag[ch][k] = (self.fmag[ch][k] * (1.0 - (1.0 - fz) * 0.02)).max(self.xh[ch][t * NB + k].norm() * 0.5);
                     v = C::from_polar(self.fmag[ch][k], self.fph[ch][k]) + v * 0.3;
                 }
                 if v.norm_sqr() > 1e6 {

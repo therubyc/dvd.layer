@@ -75,6 +75,43 @@ target. DEPTH on the top bar scales all links, and a fill pushes them further.
 and hovering a source draws a cable to the values it moves. All rates sync to
 the host tempo.
 
+## New in 0.5.0: ADVANCED for every layer
+
+Every layer type now has its ADVANCED page (the big red button on the layer's band).
+All pages share one layout: the artwork you play in, the modes as picture chips,
+the extras that only live here, and the six values as drag tiles. All extras start
+at 0, and at 0 a layer sounds exactly as before (null test: every preset,
+bit-identical to 0.4.2).
+
+- **? HOW IT WORKS** (title band of every ADVANCED page): a card explains the
+  principle in four numbered steps, and the same numbers sit on the artwork and
+  on the controls that change that step. On the spiral disc one hit is traced in
+  slow motion: it is burned in at IN, rides the spiral and stops at every laser
+  that reads it, while a playhead runs through the ECHOES.
+- **SCRAMBLE**: the 16 slices of this cycle as data blocks (live, stutter, swap,
+  xor, hold, gate). Paint your own 16 steps; PATTERN slides from the dice to your
+  pattern. KEEP DICE copies what the dice just did. REVERSE: scrambled slices
+  play backwards.
+- **LOOP**: the past as a track with the grabbed slice and the read head, the
+  notes of the next 8 slices. Paint 8 notes (semitones); NOTES slides from the
+  mode to your notes. REACH grabs the slice up to two beats further back.
+- **BURN**: the burn curve big (the mode, your curve, what you hear), a sine
+  through it. Draw your own curve (or SOFT, HARD, FOLD, STAIRS, BREAK); OWN CURVE
+  blends it in. PRE CUT takes the lows out before the burn.
+- **PHASE**: the notches over the spectrum (left black, right red) and the sweep
+  over time. SHAPE: SINE, TRIANGLE, DICE, STEPS. SYNC: FREE or locked to the bar
+  (4 BAR .. 1/8).
+- **SMEAR**: the 16 bands as bars, as long as they are late. Draw each band's
+  delay; DRAWN blends from TILT/SPREAD to yours. Click a band's name to freeze
+  just that band.
+- **CLASSIC DISC**: the disc with its laser and the echoes left and right.
+  GLIDE (your own glide time), DIGI GRIT (fewer bits, lower rate in DIGI), PING
+  (every repeat jumps sides).
+- Painting a pattern turns its slider up, so you hear it right away.
+- The extras are host parameters too: `1-1 Extra 1..4` .. `3-4 Extra 1..4`, in the
+  order of the page (SCRAMBLE: PATTERN, REVERSE · LOOP: NOTES, REACH · BURN: OWN
+  CURVE, PRE CUT · PHASE: SHAPE, SYNC · SMEAR: DRAWN · CLASSIC: GLIDE, DIGI GRIT, PING).
+
 ## New in 0.4.1: tame feedback
 
 - **LOOP GUARD.** Layers inside a disc's echo loop (a resonant PIT, DRIVE, a VOWEL or LADDER peak) colour the echo but can no longer make it louder turn after turn. Before, a PIT above a DISC ran away even at FEEDBACK 50.
@@ -199,7 +236,8 @@ window, or MIDI Map on the device):
   bottom. Whatever layer sits there: `Knob 1..6` (the six displays, in the order
   of the window: on a SMEAR `Knob 4` is FEEDBACK, on a DISC `Knob 2`), `Mode`,
   `Mod 1..6` (mod amount per value), and for a DISC with ADVANCED `Disc Swing`,
-  `Disc Feel`, `Disc Stereo`, `Laser 1..3 Pos / Kind / Level / Amount`.
+  `Disc Feel`, `Disc Stereo`, `Laser 1..3 Pos / Kind / Level / Amount`, and
+  since 0.5.0 `Extra 1..4` (the extras of the layer's ADVANCED page).
   A knob edits the side that plays right now (A or B), like the window.
 - **Global**: Filter On / Position / Mode / Res / Depth / Drift / Drive / Mix,
   Route, Fill Every, A/B Pattern, LFO1/2 Rate / Shape / Phase, Step Rate / Length,

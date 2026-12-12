@@ -17,6 +17,9 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+#[path = "adv.rs"]
+mod adv;
+
 pub const WIDTH: u32 = (LW * 2) as u32;
 pub const HEIGHT: u32 = (LH * 2) as u32;
 
@@ -118,6 +121,8 @@ struct Ui {
     fadv: bool,
     /// GRAB page: the value a drag paints
     gpaint: u8,
+    /// ADVANCED pages: HOW IT WORKS (numbered steps, one hit traced through them)
+    how: bool,
     /// the filter curve in the filter page, and what it was made for
     fcurve: Vec<f32>,
     fcurve_key: Vec<f32>,
@@ -171,6 +176,7 @@ pub fn create(params: Arc<LayerParams>, vis: Arc<Vis>) -> Option<Box<dyn Editor>
         adv: false,
         fadv: false,
         gpaint: 1,
+        how: false,
         fcurve: Vec::new(),
         fcurve_key: Vec::new(),
         ftrail: Vec::new(),
@@ -433,6 +439,7 @@ fn draw(ui: &mut egui::Ui, setter: &ParamSetter, params: &LayerParams, vis: &Vis
     let adv = st.adv && sel.ty == LType::Disc && sel.dk.on;
     let padv = st.adv && sel.ty == LType::Pit;
     let gadv = st.adv && sel.ty == LType::Grab;
+    let xadv = st.adv && adv::here(&sel);
     if gadv && !st.fadv {
         grab_page(&mut px, ui, st, &mut s, beat, t, sel.id, ab, &eps);
     } else if st.fadv {
@@ -441,6 +448,8 @@ fn draw(ui: &mut egui::Ui, setter: &ParamSetter, params: &LayerParams, vis: &Vis
         filter_page(&mut px, ui, st, &mut s, setter, params, t, FTarget::Layer(sel.id), ab, &eps);
     } else if adv {
         disc_page(&mut px, ui, st, &mut s, vis, beat, t, sel.id, ab, &eps);
+    } else if xadv {
+        adv::page(&mut px, ui, st, &mut s, vis, beat, t, sel.id, ab, &eps);
     } else {
     overview(&mut px, ui, st, &mut s, &eps, ab, filling, t, vis);
     side(&mut px, ui, setter, params, vis, st, &mut s, beat, t);
@@ -1413,7 +1422,8 @@ fn selected(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
     // SPIRAL (three lasers); ADVANCED opens the spiral (or a PIT's filter) big
     {
         let (bx, by) = (ST_X + SW - 4, BG_Y + 4);
-        let has_adv = (l.ty == LType::Disc && l.dk.on) || l.ty == LType::Pit || l.ty == LType::Grab;
+        // 0.5: every type has its ADVANCED page
+        let has_adv = true;
         let mut x = bx;
         if has_adv {
             let lab = "ADVANCED ▸";
@@ -1426,7 +1436,7 @@ fn selected(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
             px.rect(x, by, w, 15, INK);
             tm(px, (x + w / 2) as f32, (by + 8) as f32, lab, F::Label, WHITE, Al::C);
             if hot {
-                st.help = if l.ty == LType::Grab { "ADVANCED: the 16 steps big. paint hits and ratchets, slide from your pattern to the dice".into() } else if l.ty == LType::Pit { "ADVANCED: the filter big. drag its curve, pick one of eight characters".into() } else { "ADVANCED: the spiral disc big. the three lasers, the disc type, groove and feedback".into() };
+                st.help = adv::adv_help(&l).into();
             }
             if r.clicked() {
                 st.adv = true;
@@ -2253,6 +2263,7 @@ fn demo_setup(s: &mut State, setter: &ParamSetter, params: &LayerParams, st: &mu
             "inter" => st.inter_open = true,
             "mods" => st.mod_open = true,
             "adv" => st.adv = true,
+            "how" => st.how = true,
             "fadv" => st.fadv = true,
             x if x.starts_with("gr") => {
                 // grN: the GRAB RANDOM slider at N %
@@ -3394,6 +3405,7 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
         st.adv = false;
     }
     tm(px, (wx + ww - 8 - cw) as f32, (wy + 6) as f32, if ab == 0 { "EDITING CALL A" } else { "EDITING RESPONSE B" }, F::Small, WHITE, Al::R);
+    how_button(px, ui, st, wx + ww - 8 - cw - tw("EDITING RESPONSE B", F::Small) - 8, wy + 2);
 
     // what plays right now (mods, morph and A/B included) and what you set
     let e = eps.get(&id).copied().unwrap_or(l.p[ab]);
@@ -3679,13 +3691,15 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
     }
     // tag: the disc type
     let kn = DISC_KINDS[kind];
-    px.fill(bx + 5, by + 5, tw(kn, F::Big) + 10, 20, WHITE);
-    px.rect(bx + 5, by + 5, tw(kn, F::Big) + 10, 20, if pk == PK_KIND { RED } else { INK });
-    px.t((bx + 10) as f32, (by + 7) as f32, kn, F::Big, INK, Al::L);
+    if !st.how {
+        px.fill(bx + 5, by + 5, tw(kn, F::Big) + 10, 20, WHITE);
+        px.rect(bx + 5, by + 5, tw(kn, F::Big) + 10, 20, if pk == PK_KIND { RED } else { INK });
+        px.t((bx + 10) as f32, (by + 7) as f32, kn, F::Big, INK, Al::L);
+    }
 
     // ECHOES under the disc: what one hit becomes over two bars
     let (gx, gy, gw, gh) = (bx + 6, by + bh - 52, bwd - 12, 34);
-    tm(px, gx as f32, (gy - 5) as f32, "ECHOES · what one hit becomes over two bars · red = a laser changed it", F::Tiny, INK, Al::L);
+    tm(px, (gx + if st.how { 8 } else { 0 }) as f32, (gy - 5) as f32, "ECHOES · what one hit becomes over two bars · red = a laser changed it", F::Tiny, INK, Al::L);
     px.fill(gx, gy, gw, gh, WHITE);
     px.rect(gx, gy, gw, gh, INK);
     for bt in 1..8 {
@@ -4130,6 +4144,183 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
         }) {
             setd(s, &|d| d.las[k].lvl = v);
         }
+    }
+
+    // ---- HOW IT WORKS: four numbered steps, one hit traced through them
+    if st.how && st.menu == Menu::None {
+        let steps: [(&str, String); 4] = [
+            ("BURN", "your sound lands at IN".into()),
+            ("TURN", format!("1 turn = {}, it moves out a winding", SPINS[spin_idx(e[0])])),
+            ("READ", "every laser it passes = an echo".into()),
+            ("AGAIN", format!("FEEDBACK {}%: what is left turns again", (fb * 100.0).round())),
+        ];
+        // one hit in slow motion, again and again: it sits at IN, rides the
+        // spiral outward and stops at every laser it passes (wall clock, not tempo)
+        let shown = wind.min(3.0);
+        let (t_in, t_turn, t_hold) = (1.0f32, 1.6f32, 0.7f32);
+        let mut stops: Vec<(f32, Option<usize>)> = ord.iter().map(|&(_, k)| (lpos(k).min(0.999), Some(k))).collect();
+        stops.push((1.0, None));
+        let per_turn = t_turn + t_hold * stops.len() as f32;
+        let total = t_in + per_turn * shown + 0.8;
+        let tt = t.rem_euclid(total) - t_in;
+        let mut u = -0.3f32;
+        let mut now = 0usize;
+        let mut las_now: Option<usize> = None;
+        if tt >= 0.0 {
+            now = 1;
+            let turn = (tt / per_turn).floor();
+            let mut r = tt - turn * per_turn;
+            u = turn + 1.0;
+            let mut prev = 0.0f32;
+            for &(sp, k) in &stops {
+                let mv = (sp - prev) * t_turn;
+                if r < mv {
+                    u = turn + prev + r / t_turn;
+                    break;
+                }
+                r -= mv;
+                if r < t_hold {
+                    u = turn + sp;
+                    if k.is_some() {
+                        now = 2;
+                        las_now = k;
+                    } else {
+                        now = 3;
+                    }
+                    break;
+                }
+                r -= t_hold;
+                prev = sp;
+            }
+            if turn >= shown {
+                u = shown;
+                now = 3;
+            }
+        }
+        // the trail it has ridden so far, and the hit itself
+        if u > 0.0 {
+            let mut q = 0.0f32;
+            let mut n = 0;
+            while q < u.min(shown) {
+                let (x0, y0) = spiral_pt(cx, cy, r0, pitch, q, wind, wow, fe, t);
+                if n % 2 == 0 {
+                    px.fill(x0.round() as i32, y0.round() as i32, 2, 2, RED);
+                }
+                n += 1;
+                q += 1.6 / (TAU * (r0 + pitch * q));
+            }
+        }
+        let uh = u.clamp(0.0, shown);
+        let (hx, hy) = spiral_pt(cx, cy, r0, pitch, uh, wind, wow, fe, t);
+        let (hx, hy) = (hx.round() as i32, hy.round() as i32);
+        let lvh = fb.powf(uh.floor()).clamp(0.15, 1.0);
+        let sz = (5.0 + 5.0 * lvh).round() as i32;
+        px.fill(hx - sz / 2 - 1, hy - sz / 2 - 1, sz + 2, sz + 2, WHITE);
+        px.fill(hx - sz / 2, hy - sz / 2, sz, sz, RED);
+        if let Some(k) = las_now {
+            let a = -FRAC_PI_2 + TAU * lpos(k);
+            px.ln([cx + 24.0 * a.cos(), cy + 24.0 * a.sin()], [cx + (rr + 8.0) * a.cos(), cy + (rr + 8.0) * a.sin()], RED, 3.0);
+        }
+        // what happens right now, next to the hit
+        let echo_n = if u < 0.0 { 0 } else { ord.iter().filter(|&&(_, k)| lpos(k) <= u.fract() + 1e-4).count() + 3 * u.floor() as usize };
+        let say = match now {
+            0 => "① YOUR HIT IS BURNED IN".to_string(),
+            1 => format!("② TURNING · TURN {}", u.floor() as i32 + 1),
+            2 => {
+                let k = las_now.unwrap_or(0);
+                format!("③ LASER {} READS: ECHO {} · {}", k + 1, echo_n, LASER_KINDS[(dk.las[k].kind as usize).min(6)])
+            }
+            _ => format!("④ ROUND AGAIN · {}% LEFT", (fb.powf(u.round()) * 100.0).round()),
+        };
+        let sw_ = tw(&say, F::Tiny) + 8;
+        let (sx, sy) = ((hx + 8).min(bx + bwd - sw_ - 2), (hy - 16).max(by + 2));
+        px.fill(sx + 1, sy + 1, sw_, 11, INK);
+        px.fill(sx, sy, sw_, 11, RED);
+        tm(px, (sx + 4) as f32, (sy + 6) as f32, &say, F::Tiny, WHITE, Al::L);
+        // the story card (top left of the disc)
+        let (cx0, cy0, cw0) = (bx + 4, by + 4, 150);
+        px.fill(cx0, cy0, cw0, 4 * 12 + 6, WHITE);
+        px.rect(cx0, cy0, cw0, 4 * 12 + 6, INK);
+        for (i, (nm, txt)) in steps.iter().enumerate() {
+            let yy = cy0 + 4 + i as i32 * 12;
+            let on = i == now;
+            if on {
+                px.fill(cx0 + 2, yy - 1, cw0 - 4, 11, RED);
+            }
+            how_badge(px, cx0 + 8, yy + 4, i + 1, !on);
+            tm(px, (cx0 + 15) as f32, (yy + 5) as f32, *nm, F::Tiny, if on { WHITE } else { INK }, Al::L);
+            tm(px, (cx0 + 44) as f32, (yy + 5) as f32, txt, F::Micro, if on { WHITE } else { TXT2 }, Al::L);
+        }
+        // the numbers where they happen
+        how_badge(px, cx as i32 - 10, (cy - r0) as i32, 1, now != 0);
+        {
+            // the spin: an arrow along the rim, clockwise
+            let (a0, a1) = (-0.95f32, -0.35f32);
+            let mut a = a0;
+            while a < a1 {
+                px.set((cx + (rr + 22.0) * a.cos()).round() as i32, (cy + (rr + 22.0) * a.sin()).round() as i32, RED);
+                a += 0.01;
+            }
+            let (ex, ey) = (cx + (rr + 22.0) * a1.cos(), cy + (rr + 22.0) * a1.sin());
+            px.line(ex, ey, ex - 5.0, ey - 2.0, RED);
+            px.line(ex, ey, ex - 1.0, ey - 5.0, RED);
+            how_badge(px, (cx + (rr + 22.0) * (-0.65f32).cos()) as i32 + 6, (cy + (rr + 22.0) * (-0.65f32).sin()) as i32 - 6, 2, now != 1);
+        }
+        for k in 0..3 {
+            let a = -FRAC_PI_2 + TAU * lpos(k);
+            let (lx, ly) = (cx + (rr + 15.0) * a.cos(), cy + (rr + 15.0) * a.sin());
+            how_badge(px, lx as i32 + 14, ly as i32 - 6, 3, !(now == 2 && las_now == Some(k)));
+        }
+        // ECHOES: the hit's own echoes run by, a playhead in time with it
+        how_badge(px, gx + 2, gy - 5, 4, now != 3);
+        if u >= 0.0 {
+            let tau = u * tbf;
+            if tau < 8.0 {
+                let x = gx + (tau / 8.0 * gw as f32) as i32;
+                px.fill(x, gy + 1, 1, gh - 2, RED);
+                px.fill(x - 2, gy - 2, 5, 3, RED);
+            }
+        }
+        // which controls belong to which step
+        let tcell = |i: i32| px0 + i * (tw3 + gap);
+        let r0y = wy + 14 + 40;
+        let marks: [(i32, i32, usize); 9] = [(0, 0, 2), (1, 0, 4), (2, 0, 3), (0, 1, 4), (1, 1, 2), (2, 1, 4), (0, 2, 3), (1, 2, 2), (2, 2, 3)];
+        for (cxi, ry, n) in marks {
+            how_badge(px, tcell(cxi) + tw3 - 40, r0y + ry * (46 + gap) + 5, n, n - 1 != now);
+        }
+        let ly0 = wy + 14 + 40 + 3 * (46 + gap);
+        let rowh = (wy + wh - 4 - ly0 - 4) / 3;
+        for k in 0..3 {
+            let ry = ly0 + 3 + k as i32 * rowh;
+            if now == 2 && las_now == Some(k) {
+                px.rect(px0 + 1, ry - 2, pw - 2, rowh, RED);
+                px.rect(px0 + 2, ry - 1, pw - 4, rowh - 2, RED);
+            }
+        }
+        if st.help.starts_with("THE DISC") {
+            st.help = match now {
+                0 => "① BURN: your sound is burned onto the disc at IN (the centre)".into(),
+                1 => format!("② TURN: the disc spins, one turn takes {}. with every turn the sound wanders one winding outward", SPINS[spin_idx(e[0])]),
+                2 => "③ READ: a laser reads the sound as it passes: you hear an echo, changed by what the laser does (CLEAN, WORN, SCRATCH, PITCH, REVERSE, SMEAR, FILTER)".into(),
+                _ => "④ AGAIN: FEEDBACK decides how much of it is burned again and goes round once more. ECHOES below shows all of them".into(),
+            };
+        }
+    }
+}
+
+/// a numbered step of HOW IT WORKS (red, or white when it is not the step now)
+fn how_badge(px: &mut Px, x: i32, y: i32, n: usize, dim: bool) {
+    disk(px, x as f32, y as f32, 4.5, INK);
+    disk(px, x as f32, y as f32, 3.6, if dim { WHITE } else { RED });
+    tm(px, x as f32 + 0.5, y as f32 + 0.5, format!("{n}"), F::Micro, if dim { INK } else { WHITE }, Al::C);
+}
+
+/// the HOW IT WORKS switch in the title band of an ADVANCED page
+fn how_button(px: &mut Px, ui: &egui::Ui, st: &mut Ui, right: i32, y: i32) {
+    let lab = "? HOW IT WORKS";
+    let w = bw(lab, F::Small, 3);
+    if btn(px, ui, st, "howbtn", right - w, y, w, 8, lab, if st.how { Sty::TOn } else { Sty::T }, "HOW IT WORKS: numbered steps on the page, one hit traced through them. the same numbers sit on the controls that change that step").clicked() {
+        st.how = !st.how;
     }
 }
 

@@ -467,6 +467,8 @@ impl Engine {
             let e = self.es[i];
             let mode = self.mode_of(i);
             let input = y;
+            self.procs[p].xa = self.snap.layers[i].xa;
+            self.procs[p].xp = self.snap.layers[i].xp;
             if self.snap.layers[i].ty == LType::Disc && self.snap.layers[i].dk.on && self.spirals[p].is_some() {
                 // THE DISC (0.2): the spiral; everything above is inside its loop
                 let l = self.snap.layers[i];

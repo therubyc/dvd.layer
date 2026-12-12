@@ -4,7 +4,7 @@
 //! allocated up front; changing a layer's type only clears it.
 
 use crate::smear::Smear;
-use crate::state::{div_idx, free_ms, grab_idx, grab_step, hash, LType, DIVB, GRAB_DIVB};
+use crate::state::{burn_curve, div_idx, free_ms, grab_idx, grab_step, hash, loop_semis, qidx, scr_step, LType, DIVB, GRAB_DIVB, PHASE_SYNCB, SCR_SLICES};
 use std::f32::consts::{PI, TAU};
 
 pub struct Ctx {
@@ -122,6 +122,29 @@ fn q16(x: f32) -> i32 {
 
 const AP_N: usize = 36;
 
+/// PHASE SHAPE: the sweep's form at phase `ph` (sweep `n` so far), -1..1.
+/// 0 = the sine of every version before 0.5
+pub fn lfo_shape(shape: usize, ph: f32, n: i64, id: i64) -> f32 {
+    match shape {
+        0 => (TAU * ph).sin(),
+        1 => 4.0 * ((ph - 0.25).rem_euclid(1.0) - 0.5).abs() - 1.0,
+        2 => {
+            // DICE: a new random target every half sweep, glided to
+            let q = ph * 2.0;
+            let i = q.floor();
+            let f = q - i;
+            let k = n * 2 + i as i64;
+            let (a, b) = (hash(k, 41, id) * 2.0 - 1.0, hash(k + 1, 41, id) * 2.0 - 1.0);
+            let f = f * f * (3.0 - 2.0 * f);
+            a + (b - a) * f
+        }
+        _ => {
+            let st = ((ph.rem_euclid(1.0) * 8.0).floor() + 0.5) / 8.0;
+            (TAU * st).sin()
+        }
+    }
+}
+
 pub struct Proc {
     pub ty: LType,
     pub id: u32,
@@ -186,6 +209,17 @@ pub struct Proc {
     // GRAB
     /// the pattern of this layer (the engine copies it in before each sample block)
     pub gp: [u8; 16],
+    /// ADVANCED extras and patterns of this layer (0.5, copied in like gp)
+    pub xa: [f32; 4],
+    pub xp: [i8; 32],
+    /// SCRAMBLE: this slice's way (from the pattern), if it came from the pattern, backwards
+    smode: u8,
+    spat: bool,
+    srev: bool,
+    /// BURN PRE CUT
+    pre_lp: [f32; 2],
+    /// PHASE: whole sweeps so far (DICE shape)
+    lfo_n: i64,
     g_fast: f32,
     g_slow: f32,
     g_cool: f64,
@@ -258,6 +292,13 @@ impl Proc {
             tone: [[0.0; 2]; 2],
             smear: Box::new(Smear::new()),
             gp: crate::state::grab_pat0(),
+            xa: [0.0; 4],
+            xp: [0; 32],
+            smode: 0,
+            spat: false,
+            srev: false,
+            pre_lp: [0.0; 2],
+            lfo_n: 0,
             g_fast: 0.0,
             g_slow: 0.0,
             g_cool: 0.0,
@@ -312,6 +353,9 @@ impl Proc {
         self.g_beat = i64::MIN;
         self.g_step = i64::MIN;
         self.g_cnt = 0;
+        self.pre_lp = [0.0; 2];
+        self.spat = false;
+        self.srev = false;
         if ty == LType::Smear {
             self.smear.reset(seed);
         }
@@ -361,7 +405,9 @@ impl Proc {
         // no pitch sweep (a 10 ms glide used to chirp/click)
         // CLEAN also jumps when the new time is far away (a glide over a big
         // distance would read at many times the speed: a zip, not an echo)
-        let jump = mode == 1 || (mode == 0 && (target - self.dtime).abs() > 0.03 * sr);
+        // GLIDE (ADVANCED): an own glide time, CLEAN then never jumps
+        let glide = self.xa[0];
+        let jump = mode == 1 || (mode == 0 && glide <= 0.0 && (target - self.dtime).abs() > 0.03 * sr);
         if jump {
             if self.dxf >= 1.0 && (target - self.dtime).abs() > 4.0 {
                 self.dold = self.dtime;
@@ -369,7 +415,7 @@ impl Proc {
                 self.dxf = 0.0;
             }
         } else {
-            let tau = [0.06, 0.01, 0.16, 0.8][mode as usize & 3];
+            let tau = if glide > 0.0 { 0.005 * 400f32.powf(glide) } else { [0.06, 0.01, 0.16, 0.8][mode as usize & 3] };
             self.dtime += (target - self.dtime) / (tau * sr);
         }
         let t = c.t as f32;
@@ -405,7 +451,11 @@ impl Proc {
     pub fn disc_write(&mut self, dry: [f32; 2], w: [f32; 2], e: &[f32; 6], mode: u8) {
         let sr = self.sr;
         let fb = e[1] * 1.05;
-        let cross = e[4] * 0.5;
+        let mut cross = e[4] * 0.5;
+        if self.xa[2] > 0.0 {
+            // PING (ADVANCED): every repeat crosses to the other side
+            cross += (1.0 - cross) * self.xa[2];
+        }
         let f = [(w[0] * (1.0 - cross) + w[1] * cross) * fb, (w[1] * (1.0 - cross) + w[0] * cross) * fb];
         let mut fc = 400.0 * 45f32.powf(e[5]);
         if mode == 2 {
@@ -429,12 +479,15 @@ impl Proc {
                 // DIGI: every repeat is resampled (16 kHz) and requantised (10 bit)
                 // again. dithered, so decaying tails turn to hiss instead of
                 // crackle, and the steps are smoothed (a DAC's output filter)
-                self.digi_ph += 16000.0 / sr;
+                let grit = self.xa[1];
+                self.digi_ph += if grit > 0.0 { 16000.0 * (1.0 - 0.85 * grit) } else { 16000.0 } / sr;
                 if self.digi_ph >= 1.0 {
                     self.digi_ph -= 1.0;
                     let d = self.rnd() - self.rnd();
+                    // DIGI GRIT (ADVANCED): fewer bits
+                    let q = if grit > 0.0 { 2f32.powf(9.0 - 7.0 * grit) } else { 512.0 };
                     for ch in 0..2 {
-                        self.digi[ch] = ((x[ch] * 512.0) + d).round() / 512.0;
+                        self.digi[ch] = ((x[ch] * q) + d).round() / q;
                     }
                 }
                 let a = onepole(7000.0, sr);
@@ -459,13 +512,15 @@ impl Proc {
             LType::Disc => x, // handled by the stack (it needs the layers above)
             LType::Pit => self.pit(x, e, mode, c),
             LType::Smear => {
+                self.smear.drawn = self.xa[0];
+                self.smear.xp = self.xp;
                 let wet = self.smear.process(x, e, mode);
                 [x[0] + wet[0] * 0.75, x[1] + wet[1] * 0.75]
             }
             LType::Loop => self.looper(x, e, mode, c),
             LType::Scramble => self.scramble(x, e, mode, c),
             LType::Burn => self.burn(x, e, mode),
-            LType::Phase => self.phase(x, e, mode),
+            LType::Phase => self.phase(x, e, mode, c),
             LType::Grab => self.grab(x, e, mode, c),
         };
         let y = [if y[0].is_finite() { y[0] } else { 0.0 }, if y[1].is_finite() { y[1] } else { 0.0 }];
@@ -533,21 +588,17 @@ impl Proc {
         if seg != self.seg {
             self.seg = seg;
             let sd = self.id as i64 * 31 + 7;
-            let (h1, h2, h3) = (hash(seg, 3, sd), hash(seg, 4, sd), hash(seg, 5, sd));
-            let semis = match mode {
-                0 => (e[0] * 24.0).round(),
-                1 => -(e[0] * 24.0).round(),
-                2 => ((e[0] - 0.5) * 24.0).round(),
-                _ => {
-                    let cc = [0.0, 1.0, 0.5, -0.5, 0.25, -1.0, 0.75, -0.25][((h3 * 8.0) as usize).min(7)];
-                    (e[0] * 24.0 * cc).round()
-                }
-            };
+            let (h1, h2) = (hash(seg, 3, sd), hash(seg, 4, sd));
+            let semis = loop_semis(seg, e, mode, &self.xa, &self.xp, self.id).0;
             self.rate = 2f64.powf(semis as f64 / 12.0);
             self.rev = (mode == 2) ^ (h2 < e[3] * 0.8);
             self.seg_len = (len_b * c.spb).max(64.0);
             self.seg_t = (c.beat - seg as f64 * len_b) * c.spb;
-            let jit = h1 as f64 * e[2] as f64 * self.seg_len * 2.0;
+            let mut jit = h1 as f64 * e[2] as f64 * self.seg_len * 2.0;
+            if self.xa[1] > 0.0 {
+                // REACH: grab it from further back (up to two beats)
+                jit += (self.xa[1] as f64 * 2.0 * c.spb).min(self.ring.len() as f64 * 0.3);
+            }
             let wc = self.ring.wc as f64;
             self.pos = if self.rev { wc - jit - 4.0 } else { wc - self.seg_len * self.rate - jit - 4.0 };
         }
@@ -570,7 +621,7 @@ impl Proc {
         let sr = self.sr as f64;
         // SLICE only takes effect at the next slice edge, so a mod or link
         // moving it never cuts a slice in half
-        let want = [1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125][((e[0] * 5.0).round() as usize).min(5)];
+        let want = SCR_SLICES[((e[0] * 5.0).round() as usize).min(5)];
         if self.slb <= 0.0 {
             self.slb = want;
         }
@@ -585,7 +636,12 @@ impl Proc {
         if sl != self.sl {
             self.sl = sl;
             let sd = self.id as i64 * 17 + 3;
-            self.sw = hash(sl, 1, sd) < e[1] + 0.1;
+            let (sw, sm, gate, pat) = scr_step(sl, e, mode, &self.xa, &self.xp, self.id);
+            self.sw = sw;
+            self.smode = sm;
+            self.spat = pat;
+            self.srev = sw && self.xa[1] > 0.0 && hash(sl, 33, sd) < self.xa[1];
+            let mode = if pat { sm } else { mode };
             self.sl_t = (c.beat - sl as f64 * slice_b) * c.spb;
             self.sl_age = 0.0;
             let wc = self.ring.wc as f64 - self.sl_t;
@@ -606,13 +662,14 @@ impl Proc {
                 }
             }
             self.srate = 2f64.powf((e[4] as f64 - 0.5) * 2.0);
-            self.gate = hash(sl, 9, sd) < e[5] * 0.5;
+            self.gate = gate;
         }
         // v = the replayed slice (dips to silence between repeats),
         // g = how much of it replaces the live signal (fades at slice edges,
         // so leaving or entering a scrambled slice never jumps)
         let mut v = [0.0f32; 2];
         let mut g = 0.0f32;
+        let mode = if self.spat { self.smode } else { mode };
         if self.sw {
             let off = (self.sl_t * self.srate) % self.chunk;
             let fl = 0.003 * sr; // 3 ms edges: crisp, but no click
@@ -623,7 +680,7 @@ impl Proc {
             let w = sm((off / fl).min((self.chunk - off) / fl));
             // age, not position: a mod or link can move SLICE so a new slice starts midway
             g = sm((self.sl_age / fl).min((slice_s - self.sl_t) / fl));
-            let s = self.ring.abs(self.src0 + off);
+            let s = self.ring.abs(self.src0 + if self.srev { self.chunk - off } else { off });
             v = [s[0] * w, s[1] * w];
             if mode == 2 {
                 // XOR: the bits of the live sample against the bits of the old one
@@ -761,8 +818,16 @@ impl Proc {
         let tone = onepole(300.0 * 60f32.powf(e[4]), sr);
         let nz = e[3] * 0.25 * (env * 4.0).min(1.0) * (self.rnd() * 2.0 - 1.0) * if self.rnd() < 0.3 { 1.0 } else { 0.2 };
         let mut out = [0.0; 2];
+        let (own, cut) = (self.xa[0], self.xa[1]);
+        let pa = if cut > 0.0 { onepole(30.0 * 15f32.powf(cut), sr) } else { 0.0 };
         for ch in 0..2 {
-            let xd = x[ch] * g;
+            let mut xi = x[ch];
+            if cut > 0.0 {
+                // PRE CUT: the lows leave before the burn
+                self.pre_lp[ch] += (xi - self.pre_lp[ch]) * pa;
+                xi -= self.pre_lp[ch];
+            }
+            let xd = xi * g;
             let mut y = match mode {
                 0 => (xd * 1.2).sin(),
                 1 => {
@@ -772,6 +837,10 @@ impl Proc {
                 2 => (xd * 0.7).tanh(),
                 _ => xd.clamp(-0.9, 0.9),
             } * comp;
+            if own > 0.0 {
+                // OWN CURVE: the curve drawn on the page
+                y += (burn_curve(&self.xp, xd.clamp(-1.0, 1.0)) * comp - y) * own;
+            }
             if mode != 1 {
                 y = (y * lv).round() / lv;
             }
@@ -788,12 +857,28 @@ impl Proc {
         out
     }
 
-    fn phase(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8) -> [f32; 2] {
+    fn phase(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8, c: &Ctx) -> [f32; 2] {
         let sr = self.sr;
         let rate = 0.03 * 2f64.powf(e[0] as f64 * 8.0);
-        self.lfo = (self.lfo + rate / sr as f64).fract();
-        // the second WOBBLE voice runs on its own phase (1.37 x lfo jumped when lfo wrapped)
-        self.lfo_b = (self.lfo_b + 1.37 * rate / sr as f64).fract();
+        let sync = qidx(self.xa[1], PHASE_SYNCB.len());
+        if sync > 0 {
+            // SYNC: the sweep locks to the bar
+            let b = c.beat / PHASE_SYNCB[sync];
+            self.lfo = b.rem_euclid(1.0);
+            self.lfo_n = b.floor() as i64;
+            self.lfo_b = (b * 1.37).rem_euclid(1.0);
+        } else {
+            let nl = self.lfo + rate / sr as f64;
+            if nl >= 1.0 {
+                self.lfo_n += 1;
+            }
+            self.lfo = nl.fract();
+            // the second WOBBLE voice runs on its own phase (1.37 x lfo jumped when lfo wrapped)
+            self.lfo_b = (self.lfo_b + 1.37 * rate / sr as f64).fract();
+        }
+        let shape = qidx(self.xa[0], 4);
+        let (lfo_n, sid) = (self.lfo_n, self.id as i64);
+        let wave = move |ph: f32| -> f32 { lfo_shape(shape, ph, lfo_n, sid) };
         let mut out = [0.0; 2];
         let fb = e[3];
         match mode {
@@ -806,7 +891,7 @@ impl Proc {
                 let fc = 100.0 * 40f32.powf(e[5]);
                 for ch in 0..2 {
                     let ph = self.lfo as f32 + ch as f32 * e[4] * 0.5;
-                    let f = fc * 2f32.powf(e[1] * 3.0 * (TAU * ph).sin());
+                    let f = fc * 2f32.powf(e[1] * 3.0 * wave(ph));
                     let a = ap_coef(f, sr);
                     let mut v = x[ch] + self.apfb[ch] * fb * 0.85;
                     let mut at_lo = 0.0;
@@ -848,7 +933,7 @@ impl Proc {
                         }
                         let off = if mode == 1 { v as f32 / 3.0 } else { v as f32 * 0.5 };
                         let ph = if v == 1 && mode == 3 { self.lfo_b } else { self.lfo } as f32 + ch as f32 * e[4] * 0.5 + off;
-                        let d = base * (1.0 + dep * (TAU * ph).sin());
+                        let d = base * (1.0 + dep * wave(ph));
                         wet[ch] += self.ring.tap(d.max(2.0), ch) * g;
                         norm += g;
                     }

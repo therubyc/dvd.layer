@@ -35,6 +35,8 @@ pub enum T {
     LaserKind(u8),
     LaserLevel(u8),
     LaserAmount(u8),
+    /// 0.5: the ADVANCED extras (PATTERN, NOTES, OWN CURVE, SHAPE, ...)
+    Extra(u8),
     // global
     FiltOn,
     FiltPos,
@@ -203,6 +205,13 @@ impl Default for HostParams {
         for k in 0..MAX_LINKS as u8 {
             add(GLOBAL, T::LinkAmt(k), format!("glink{k}"), g(), Hp::F(FloatParam::new(format!("Interference {} Amount", k + 1), 0.5, FloatRange::Linear { min: 0.05, max: 1.0 }).with_value_to_string(formatters::v2s_f32_percentage(0)).with_string_to_value(formatters::s2v_f32_percentage()).with_unit("%")));
         }
+        // 0.5: the ADVANCED extras, after everything older so nothing moves
+        for slot in 0..NSLOT as u8 {
+            let (st, k) = (slot / PER_STACK as u8 + 1, slot % PER_STACK as u8 + 1);
+            for j in 0..4u8 {
+                add(slot, T::Extra(j), format!("s{st}{k}x{j}"), format!("Stack {st} Layer {k}"), Hp::F(unit(format!("{st}-{k} Extra {}", j + 1), 0.0)));
+            }
+        }
         h
     }
 }
@@ -262,6 +271,7 @@ pub fn get(doc: &mut impl Doc, d: &Desc, ab: usize) -> Option<f32> {
             T::LaserKind(k) => l.dk.las[k as usize].kind as f32,
             T::LaserLevel(k) => l.dk.las[k as usize].lvl,
             T::LaserAmount(k) => l.dk.las[k as usize].amt,
+            T::Extra(j) => l.xa[j as usize],
             _ => return None,
         });
     }
@@ -307,6 +317,7 @@ pub fn set(doc: &mut impl Doc, d: &Desc, ab: usize, v: f32) {
             T::LaserKind(k) => l.dk.las[k as usize].kind = n.min(LASER_KINDS.len() - 1) as u8,
             T::LaserLevel(k) => l.dk.las[k as usize].lvl = u,
             T::LaserAmount(k) => l.dk.las[k as usize].amt = u,
+            T::Extra(j) => l.xa[j as usize] = u,
             _ => {}
         }
         return;
