@@ -1,0 +1,74 @@
+name: Build dvd.layer
+
+# Windows (VST3 + CLAP) and macOS universal (Apple Silicon + Intel) zips,
+# downloadable under Actions > this run > Artifacts.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "claude/**"]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --lib
+      - name: Bundle VST3 + CLAP
+        run: cargo xtask bundle dvd_layer --release
+      - name: Package
+        shell: bash
+        run: |
+          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          N="dvd.layer-$V-windows"
+          mkdir -p "pkg/$N"
+          cp -r target/bundled/dvd.layer.vst3 target/bundled/dvd.layer.clap README.md LICENSE installer/install-windows.bat installer/INSTALL.txt "pkg/$N/"
+          echo "NAME=$N" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: pkg/
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --lib
+      - name: Bundle universal VST3 + CLAP
+        run: cargo xtask bundle-universal dvd_layer --release
+      - name: Sign ad hoc and package
+        run: |
+          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          N="dvd.layer-$V-macos"
+          for b in target/bundled/dvd.layer.vst3 target/bundled/dvd.layer.clap; do
+            codesign --force --deep -s - "$b"
+          done
+          mkdir -p "pkg/$N"
+          cp -R target/bundled/dvd.layer.vst3 target/bundled/dvd.layer.clap installer/install-mac.command installer/INSTALL.txt README.md LICENSE "pkg/$N/"
+          chmod +x "pkg/$N/install-mac.command"
+          # zip it ourselves so the bundles keep their signatures and the script stays executable
+          (cd pkg && ditto -c -k --sequesterRsrc --keepParent "$N" "../$N.zip")
+          echo "NAME=$N" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.zip
+          if-no-files-found: error

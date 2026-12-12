@@ -14,7 +14,9 @@ mod editor;
 pub mod engine;
 pub mod filter;
 pub mod fx;
+pub mod guard;
 pub mod head;
+pub mod host;
 pub mod link;
 pub mod px;
 pub mod smear;
@@ -51,6 +53,9 @@ pub struct LayerParams {
     /// the FREQ of the FILTER (0.3), automatable
     #[id = "ffreq"]
     pub ffreq: FloatParam,
+    /// every other value of the window (0.4.2), for MIDI mapping and automation
+    #[nested]
+    pub host: host::HostParams,
 }
 
 fn unit(name: &str, def: f32) -> FloatParam {
@@ -87,7 +92,14 @@ impl Default for LayerParams {
                 .with_value_to_string(Arc::new(|v| {
                     let hz = crate::filter::Filt::hz(v);
                     if hz >= 1000.0 { format!("{:.1} kHz", hz / 1000.0) } else { format!("{:.0} Hz", hz) }
+                }))
+                .with_string_to_value(Arc::new(|t| {
+                    let t = t.trim().to_ascii_lowercase();
+                    let (n, k) = if let Some(n) = t.strip_suffix("khz") { (n, 1000.0) } else { (t.trim_end_matches("hz"), 1.0) };
+                    let hz = n.trim().parse::<f32>().ok()? * k;
+                    Some(((hz.max(40.0) / 40.0).ln() / 500f32.ln()).clamp(0.0, 1.0))
                 })),
+            host: host::HostParams::default(),
         }
     }
 }
@@ -116,6 +128,10 @@ pub struct Vis {
     pub d_hlv: Vec<AtomicF32>,
     pub d_glow: [AtomicF32; 3],
     pub d_lv: AtomicF32,
+    /// host parameters the audio thread took over: the value and a counter,
+    /// so the window does not overwrite them with its older copy
+    pub hv: Vec<AtomicF32>,
+    pub hgen: Vec<AtomicU32>,
 }
 
 impl Default for Vis {
@@ -142,6 +158,8 @@ impl Default for Vis {
             d_hlv: (0..spiral::NH).map(|_| AtomicF32::new(0.0)).collect(),
             d_glow: std::array::from_fn(|_| AtomicF32::new(0.0)),
             d_lv: AtomicF32::new(0.0),
+            hv: (0..NHOST.load(Ordering::Relaxed)).map(|_| AtomicF32::new(0.0)).collect(),
+            hgen: (0..NHOST.load(Ordering::Relaxed)).map(|_| AtomicU32::new(0)).collect(),
         }
     }
 }
@@ -172,13 +190,23 @@ pub struct DvdLayer {
     free_beat: f64,
     /// 0 = playing, 1 = bypassed (glides)
     byp: f32,
+    /// host parameters: the last value seen, and which still wait for the State
+    hlast: Vec<f32>,
+    hpend: Vec<bool>,
+    hany: bool,
 }
 
 impl Default for DvdLayer {
     fn default() -> Self {
+        let params = Arc::new(LayerParams::default());
+        let n = params.host.ps.len();
+        NHOST.store(n, Ordering::Relaxed);
         DvdLayer {
-            params: Arc::new(LayerParams::default()),
+            hlast: params.host.ps.iter().map(|p| p.plain()).collect(),
+            params,
             vis: Arc::new(Vis::default()),
+            hpend: vec![false; n],
+            hany: false,
             engine: Box::new(Engine::new(48000.0)),
             snap: Box::default(),
             sr: 48000.0,
@@ -220,18 +248,37 @@ impl Plugin for DvdLayer {
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, _context: &mut impl InitContext<Self>) -> bool {
         self.sr = config.sample_rate;
+        let ab = self.engine.ab;
         self.engine = Box::new(Engine::new(config.sample_rate));
         if let Ok(mut s) = self.params.state.write() {
+            // host parameters that moved while the plugin was asleep
+            if !s.loaded {
+                for (i, p) in self.params.host.ps.iter().enumerate() {
+                    let v = p.plain();
+                    if v != self.hlast[i] || self.hpend[i] {
+                        host::set(&mut *s, &self.params.host.ds[i], ab, v);
+                    }
+                }
+            }
+            s.loaded = false;
             s.sanitize();
             self.snap.copy_from(&s);
         }
         self.engine.load(&self.snap);
+        // what the host holds now is in the State. After loading a project
+        // or preset the values that came with it are not moves either
+        for (l, p) in self.hlast.iter_mut().zip(&self.params.host.ps) {
+            *l = p.plain();
+        }
+        self.hpend.iter_mut().for_each(|b| *b = false);
+        self.hany = false;
         true
     }
 
     fn reset(&mut self) {}
 
     fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        self.host_sync();
         if let Ok(s) = self.params.state.try_read() {
             if s.ver != self.snap.ver {
                 self.snap.copy_from(&s);
@@ -317,6 +364,42 @@ impl Plugin for DvdLayer {
             }
         }
         ProcessStatus::Normal
+    }
+}
+
+/// how many host parameters there are (for Vis)
+static NHOST: AtomicUsize = AtomicUsize::new(0);
+
+impl DvdLayer {
+    /// host parameters that moved go into the engine right away and into the
+    /// State as soon as the window is not writing it
+    fn host_sync(&mut self) {
+        let ab = self.engine.ab;
+        let h = &self.params.host;
+        for i in 0..h.ps.len() {
+            let v = h.ps[i].plain();
+            if v != self.hlast[i] {
+                self.hlast[i] = v;
+                host::set(&mut self.engine.snap, &h.ds[i], ab, v);
+                if let Some(a) = self.vis.hv.get(i) {
+                    a.store(v, Ordering::Relaxed);
+                    self.vis.hgen[i].fetch_add(1, Ordering::Release);
+                }
+                self.hpend[i] = true;
+                self.hany = true;
+            }
+        }
+        if self.hany {
+            if let Ok(mut g) = self.params.state.try_write() {
+                for i in 0..h.ps.len() {
+                    if self.hpend[i] {
+                        host::set(&mut *g, &h.ds[i], ab, self.hlast[i]);
+                        self.hpend[i] = false;
+                    }
+                }
+                self.hany = false;
+            }
+        }
     }
 }
 

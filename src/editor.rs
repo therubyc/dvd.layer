@@ -48,6 +48,8 @@ const RVW: i32 = 36;
 const ROWY: i32 = 14;
 const ROWH: i32 = 18;
 const CXS: [i32; 3] = [58, 208, 358];
+/// BANDS: the band each stack gets (crossovers 250 Hz and 2.5 kHz)
+const BAND_LAB: [&str; 3] = ["LOW  < 250 Hz", "MID  250-2.5k", "HIGH  > 2.5k"];
 /// the overview canvas is narrower than the big disc: MORPH, MIX and BYPASS sit right of it
 const OW: i32 = 476;
 const MPX: i32 = ST_X + OW + 4;
@@ -70,6 +72,8 @@ enum Menu {
 }
 
 struct Ui {
+    /// host parameters in a gesture (begun, not yet ended)
+    hgest: Vec<usize>,
     tex: Option<TextureHandle>,
     img: ColorImage,
     px: Px,
@@ -137,6 +141,7 @@ struct Peek {
 
 pub fn create(params: Arc<LayerParams>, vis: Arc<Vis>) -> Option<Box<dyn Editor>> {
     let st = Ui {
+        hgest: Vec::new(),
         tex: None,
         img: ColorImage::new([LW, LH], Color32::BLACK),
         px: Px::new(),
@@ -388,6 +393,9 @@ fn draw(ui: &mut egui::Ui, setter: &ParamSetter, params: &LayerParams, vis: &Vis
         Err(_) => return,
     };
     let ver0 = s.ver;
+    // to tell the host what changed this frame
+    let s0 = s.clone();
+    let hgen0: Vec<u32> = vis.hgen.iter().map(|g| g.load(Ordering::Acquire)).collect();
     #[cfg(feature = "demo")]
     demo_setup(&mut s, setter, params, st, t);
 
@@ -484,10 +492,18 @@ fn draw(ui: &mut egui::Ui, setter: &ParamSetter, params: &LayerParams, vis: &Vis
     }
 
     if s.ver != ver0 {
+        host_sync(&mut s, s0, &hgen0, setter, params, vis, st, ab);
         if let Ok(mut g) = params.state.write() {
             let tick = g.fill_tick.max(s.fill_tick);
             *g = s;
             g.fill_tick = tick;
+        }
+    }
+
+    // a gesture ends when the mouse lets go
+    if !st.hgest.is_empty() && !ui.input(|i| i.pointer.any_down()) {
+        for i in st.hgest.drain(..) {
+            params.host.ps[i].end(setter);
         }
     }
 
@@ -511,6 +527,34 @@ fn draw(ui: &mut egui::Ui, setter: &ParamSetter, params: &LayerParams, vis: &Vis
         painter.text(Pos2::new(tx.x * 2.0, tx.y * 2.0), al, &tx.s, font(tx.f), col(tx.c));
     }
     st.px = px;
+}
+
+/// The window changed the State: host parameters the audio thread took over
+/// during this frame win over the window's older copy, then every value the
+/// window changed goes to the host (so MIDI learn and automation see it).
+#[allow(clippy::too_many_arguments)]
+fn host_sync(s: &mut State, mut s0: State, hgen0: &[u32], setter: &ParamSetter, params: &LayerParams, vis: &Vis, st: &mut Ui, ab: usize) {
+    use crate::host::{get, set, slot_id, GLOBAL};
+    let h = &params.host;
+    for i in 0..h.ps.len() {
+        let d = &h.ds[i];
+        let same = d.slot == GLOBAL || slot_id(&mut s0, d.slot) == slot_id(s, d.slot);
+        let changed = same && matches!((get(&mut s0, d, ab), get(s, d, ab)), (Some(a), Some(b)) if (a - b).abs() > 1e-6);
+        if changed {
+            // you turned it: the host hears about it
+            let Some(b) = get(s, d, ab) else { continue };
+            if !st.hgest.contains(&i) {
+                h.ps[i].begin(setter);
+                st.hgest.push(i);
+            }
+            h.ps[i].set(setter, b);
+        } else if let (Some(g), Some(&g0)) = (vis.hgen.get(i), hgen0.get(i)) {
+            // the host moved it while this frame was drawn: keep the host's value
+            if g.load(Ordering::Acquire) != g0 {
+                set(s, d, ab, vis.hv[i].load(Ordering::Relaxed));
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------ top bar
@@ -739,7 +783,9 @@ fn overview(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
                 ghost(&mut b, cx as f32, 68.0, 40.0, 8.0);
                 adds.push((i, cx - 40, 58, 80, 22));
                 if route == 3 {
-                    b.tc((cx * 2) as f32, 160.0, format!("{} DRY", ["LOW", "MID", "HIGH"][i]), F::Tiny, TXT2, Al::C);
+                    // the band on top, where it can be seen (it was under the discs)
+                    b.rc((cx * 2 - 64) as f32, 10.0, 128.0, 22.0, INK);
+                    b.tc((cx * 2) as f32, 21.0, format!("{} DRY", ["LOW", "MID", "HIGH"][i]), F::Small, WHITE, Al::C);
                 }
                 continue;
             }
@@ -761,13 +807,13 @@ fn overview(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
                 b.l(cx as f32, 3.0, (OW - 3) as f32, 3.0, INK);
             }
             if route == 3 {
-                let lab = ["LOW", "MID", "HIGH"][i];
-                b.rc((cx * 2 - 20) as f32, 152.0, 40.0, 14.0, RED);
-                b.tc((cx * 2) as f32, 159.0, lab, F::Tiny, WHITE, Al::C);
+                // BANDS: which band this stack gets, big and on top of the stack
+                b.rc((cx * 2 - 64) as f32, 10.0, 128.0, 22.0, RED);
+                b.tc((cx * 2) as f32, 21.0, BAND_LAB[i], F::Small, WHITE, Al::C);
             }
             if route == 4 && sw_on == i {
-                b.rc((cx * 2 - 12) as f32, 152.0, 24.0, 14.0, RED);
-                b.tc((cx * 2) as f32, 159.0, "▶", F::Tiny, WHITE, Al::C);
+                b.rc((cx * 2 - 40) as f32, 10.0, 80.0, 22.0, RED);
+                b.tc((cx * 2) as f32, 21.0, "▶ NOW", F::Small, WHITE, Al::C);
             }
             let focus = ((t * 2.5).floor() as usize) % sk.len();
             for (k, id) in sk.iter().enumerate() {
@@ -817,8 +863,8 @@ fn overview(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
             b.l((OW - 3) as f32, 3.0, (OW - 3) as f32, 82.0, RED);
             b.line((OW - 3) as f32, 82.0, (fx - 10) as f32, 82.0, RED, 3, -flow);
             b.l((fx - 10) as f32, 82.0, (fx - 10) as f32, 80.0, RED);
-            b.rc(((OW - 3) * 2 - 70) as f32, 150.0, 58.0, 14.0, RED);
-            b.tc(((OW - 3) * 2 - 41) as f32, 157.0, "FB 1/8", F::Tiny, WHITE, Al::C);
+            b.rc(((OW - 3) * 2 - 130) as f32, 146.0, 118.0, 22.0, RED);
+            b.tc(((OW - 3) * 2 - 71) as f32, 157.0, "↺ RING · 1/8", F::Small, WHITE, Al::C);
         }
         if filling && ((t * 12.0).floor() as i32) % 2 == 1 {
             for x in 0..OW {
