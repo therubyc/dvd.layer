@@ -71,6 +71,21 @@ pub struct Filt {
     pub now_f: f32,
     pub now_shape: f32,
     pub lv: f32,
+    /// 0.5.1: milder resonance (off for 0.1.3 projects, which keep the old curve)
+    pub tame: bool,
+}
+
+/// 0.5.1 resonance taming: RES 100% now sits well below self oscillation and
+/// the curve rises slower, so the middle of the knob stays musical
+#[inline]
+pub fn tame_r(r: f32, tame: bool) -> f32 {
+    if tame { 0.9 * r.max(0.0).powf(1.4) } else { r }
+}
+
+/// level trim for the resonant peak (LP/HP shapes): 1.0 for the old curve
+#[inline]
+pub fn res_comp(k: f32, tame: bool) -> f32 {
+    if tame { (k * 0.5).powf(0.15) } else { 1.0 }
 }
 
 impl Filt {
@@ -94,12 +109,15 @@ impl Filt {
             now_f: 0.5,
             now_shape: 0.0,
             lv: 0.0,
+            tame: true,
         }
     }
 
     pub fn reset(&mut self) {
         let (sr, seed) = (self.sr, self.seed);
+        let tame = self.tame;
         *self = Filt::new(sr, seed);
+        self.tame = tame;
     }
 
     /// the cutoff in Hz for a FREQ value (same curve as PIT: 40 Hz .. 20 kHz)
@@ -128,26 +146,28 @@ impl Filt {
         self.now_shape = shape;
         let g_in = 1.0 + e[4] * 9.0;
         let gn = g_in.powf(-0.6);
-        let k = 2.0 - 1.94 * e[1];
+        let r = tame_r(e[1], self.tame);
+        let k = 2.0 - 1.94 * r;
+        let rc = res_comp(k, self.tame);
         let g = (PI * f / sr).tan();
         let mut out = [0.0; 2];
         let mut cw = [0.0f32; 2];
         for ch in 0..2 {
             let xd = (x[ch] * g_in).tanh() * gn;
             let wet = match mode {
-                0 => self.svf[ch].run(xd, g, k).0,
+                0 => self.svf[ch].run(xd, g, k).0 * rc,
                 1 => self.svf[ch].run(xd, g, k).1 * k * 1.4,
                 2 => {
                     let d = (sr / f.min(4000.0)).clamp(2.0, (CL - 2) as f32);
-                    let y = xd + self.tap(d, ch) * e[1] * 0.95;
+                    let y = xd + self.tap(d, ch) * r * 0.95;
                     self.comb_lp[ch] += (y - self.comb_lp[ch]) * 0.6;
                     cw[ch] = self.comb_lp[ch];
-                    y * (1.0 - e[1] * 0.45)
+                    y * (1.0 - r * 0.45)
                 }
                 3 => {
                     let t = (PI * (f / sr).clamp(0.0001, 0.49)).tan();
                     let c = (t - 1.0) / (t + 1.0);
-                    let mut v = xd + self.apfb[ch] * e[1] * 0.6;
+                    let mut v = xd + self.apfb[ch] * r * 0.6;
                     for s in 0..4 {
                         let st = &mut self.ap[ch][s];
                         let y = c * v + *st;
@@ -157,12 +177,12 @@ impl Filt {
                     self.apfb[ch] = v;
                     (xd + v) * 0.5
                 }
-                4 => self.svf[ch].run(xd, g, k).2,
+                4 => self.svf[ch].run(xd, g, k).2 * rc,
                 5 => {
                     // LADDER: four one pole stages, the end fed back through a tanh.
                     // RES past ~0.9 whistles by itself
                     let gg = g / (1.0 + g);
-                    let fb = e[1] * 4.3;
+                    let fb = r * 4.3;
                     let mut u = (xd * (1.0 + fb * 0.4) - fb * self.lfb[ch]).tanh();
                     for s in 0..4 {
                         let st = &mut self.ladder[ch][s];
@@ -179,7 +199,7 @@ impl Filt {
                     let pos = (e[0] + e[2] * env * 0.5 + e[3] * 0.25 * self.drift).clamp(0.0, 1.0) * 4.0;
                     let i0 = (pos.floor() as usize).min(3);
                     let fr = pos - i0 as f32;
-                    let kq = 0.5 - 0.42 * e[1];
+                    let kq = 0.5 - 0.42 * r;
                     let mut s = 0.0;
                     for j in 0..3 {
                         let fj = VOWELS[i0][j] + (VOWELS[i0 + 1][j] - VOWELS[i0][j]) * fr;
@@ -193,10 +213,10 @@ impl Filt {
                     let bp = bp * k * 1.4;
                     if shape < 0.5 {
                         let m = shape * 2.0;
-                        lp * (1.0 - m) + bp * m
+                        lp * rc * (1.0 - m) + bp * m
                     } else {
                         let m = shape * 2.0 - 1.0;
-                        bp * (1.0 - m) + hp * m
+                        bp * (1.0 - m) + hp * rc * m
                     }
                 }
             };
