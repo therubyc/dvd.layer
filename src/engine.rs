@@ -87,6 +87,8 @@ pub struct Engine {
     fe: [f32; 6],
     /// is there a disc for LOOP to sit in
     has_disc: bool,
+    /// LAYER MIX (0.5.1), smoothed, per proc
+    mixs: [f32; MAX_LAYERS],
 }
 
 pub struct Frame {
@@ -159,6 +161,7 @@ impl Engine {
             filt_loop: (0..MAX_LAYERS).map(|p| Box::new(Filt::new(sr, 200 + p as i64))).collect(),
             fe: [0.5; 6],
             has_disc: false,
+            mixs: [1.0; MAX_LAYERS],
         }
     }
 
@@ -208,6 +211,7 @@ impl Engine {
                 .or_else(|| (0..MAX_LAYERS).find(|&k| !used[k]))
                 .unwrap_or(0);
             self.procs[p].reset(l.ty, l.id, l.seed);
+            self.mixs[p] = l.mix;
             self.heads[p].reset();
             if let Some(sp) = self.spirals[p].as_mut() {
                 sp.reset();
@@ -468,7 +472,14 @@ impl Engine {
             let mode = self.mode_of(i);
             let input = y;
             self.procs[p].xa = self.snap.layers[i].xa;
+            self.procs[p].tame = !self.snap.nocrack;
             self.procs[p].xp = self.snap.layers[i].xp;
+            let mt = self.snap.layers[i].mix;
+            let m = if self.mixs[p] == mt { mt } else {
+                let d = mt - self.mixs[p];
+                self.mixs[p] = if d.abs() < 1e-4 { mt } else { self.mixs[p] + d * 0.003 };
+                self.mixs[p]
+            };
             if self.snap.layers[i].ty == LType::Disc && self.snap.layers[i].dk.on && self.spirals[p].is_some() {
                 // THE DISC (0.2): the spiral; everything above is inside its loop
                 let l = self.snap.layers[i];
@@ -490,6 +501,7 @@ impl Engine {
                 let wet = self.spirals[p].as_mut().map(|sp| sp.end(y, w, &dp, c.beat, spb, e[4] * 2.0)).unwrap_or([0.0; 2]);
                 self.procs[p].follow_out(wet);
                 let wet = self.post(i, wet);
+                let wet = if m == 1.0 { wet } else { [wet[0] * m, wet[1] * m] };
                 let out = [y[0] + wet[0] * 0.75, y[1] + wet[1] * 0.75];
                 if i == self.sel {
                     self.rec_in = input;
@@ -507,6 +519,7 @@ impl Engine {
                 self.procs[p].disc_write(y, w, &e, mode);
                 self.procs[p].follow_out(w);
                 let w = self.post(i, w);
+                let w = if m == 1.0 { w } else { [w[0] * m, w[1] * m] };
                 let out = [y[0] + w[0] * 0.85, y[1] + w[1] * 0.85];
                 if i == self.sel {
                     self.rec_in = input;
@@ -519,6 +532,9 @@ impl Engine {
             }
             y = self.procs[p].process(y, &e, mode, c);
             y = self.post(i, y);
+            if m != 1.0 {
+                y = [input[0] + (y[0] - input[0]) * m, input[1] + (y[1] - input[1]) * m];
+            }
             if i == self.sel {
                 self.rec_in = input;
                 self.rec_out = y;
@@ -548,6 +564,10 @@ impl Engine {
             self.las[k] += (self.la[k] - self.las[k]) * 0.002;
         }
         let fp = self.snap.filt;
+        let tame = !self.snap.nocrack;
+        self.filt_pre.tame = tame;
+        self.filt_post.tame = tame;
+        for f in self.filt_loop.iter_mut() { f.tame = tame; }
         self.fe = fp.p;
         self.fe[0] = f.ff;
         let x = if fp.on && fp.pos == 0 { let e = self.fe; self.filt_pre.process(x, &e, fp.mode, c.t) } else { x };

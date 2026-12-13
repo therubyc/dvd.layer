@@ -37,6 +37,7 @@ pub enum T {
     LaserAmount(u8),
     /// 0.5: the ADVANCED extras (PATTERN, NOTES, OWN CURVE, SHAPE, ...)
     Extra(u8),
+    Mix,
     // global
     FiltOn,
     FiltPos,
@@ -212,6 +213,11 @@ impl Default for HostParams {
                 add(slot, T::Extra(j), format!("s{st}{k}x{j}"), format!("Stack {st} Layer {k}"), Hp::F(unit(format!("{st}-{k} Extra {}", j + 1), 0.0)));
             }
         }
+        // 0.5.1: LAYER MIX per slot
+        for slot in 0..NSLOT as u8 {
+            let (st, k) = (slot / PER_STACK as u8 + 1, slot % PER_STACK as u8 + 1);
+            add(slot, T::Mix, format!("s{st}{k}mix"), format!("Stack {st} Layer {k}"), Hp::F(unit(format!("{st}-{k} Mix"), 1.0)));
+        }
         h
     }
 }
@@ -272,6 +278,7 @@ pub fn get(doc: &mut impl Doc, d: &Desc, ab: usize) -> Option<f32> {
             T::LaserLevel(k) => l.dk.las[k as usize].lvl,
             T::LaserAmount(k) => l.dk.las[k as usize].amt,
             T::Extra(j) => l.xa[j as usize],
+            T::Mix => l.mix,
             _ => return None,
         });
     }
@@ -318,6 +325,7 @@ pub fn set(doc: &mut impl Doc, d: &Desc, ab: usize, v: f32) {
             T::LaserLevel(k) => l.dk.las[k as usize].lvl = u,
             T::LaserAmount(k) => l.dk.las[k as usize].amt = u,
             T::Extra(j) => l.xa[j as usize] = u,
+            T::Mix => l.mix = u,
             _ => {}
         }
         return;

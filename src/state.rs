@@ -366,6 +366,13 @@ pub struct Layer {
     /// ADVANCED patterns (0.5): SCRAMBLE steps, LOOP notes, BURN curve, SMEAR delays (+ 16..31 freeze)
     #[serde(default = "xp0")]
     pub xp: [i8; 32],
+    /// LAYER MIX (0.5.1): how much of this layer you hear, 0 = dry, 1 = full (as before)
+    #[serde(default = "one")]
+    pub mix: f32,
+}
+
+pub fn one() -> f32 {
+    1.0
 }
 
 pub fn xp0() -> [i8; 32] {
@@ -461,7 +468,7 @@ fn yes() -> bool {
 
 impl Default for Layer {
     fn default() -> Self {
-        Layer { id: 0, ty: LType::Disc, stack: 0, mode: [0; 2], p: [[0.5; 6]; 2], mods: [Route::default(); 6], seed: 1, sync: true, mc: [[0.5; 6]; 4], dk: DiscP::old(), gp: grab_pat0(), xa: [0.0; 4], xp: xp0() }
+        Layer { id: 0, ty: LType::Disc, stack: 0, mode: [0; 2], p: [[0.5; 6]; 2], mods: [Route::default(); 6], seed: 1, sync: true, mc: [[0.5; 6]; 4], dk: DiscP::old(), gp: grab_pat0(), xa: [0.0; 4], xp: xp0(), mix: 1.0 }
     }
 }
 
@@ -702,6 +709,10 @@ pub struct PreL {
     pub p: &'static [f32],
     /// GRAB: its 16 steps (empty = the default pattern)
     pub g: &'static [u8],
+    /// ADVANCED extras (0.5.1 presets; empty = 0)
+    pub x: &'static [f32],
+    /// LAYER MIX
+    pub mix: f32,
 }
 pub struct Preset {
     pub cat: usize,
@@ -725,14 +736,25 @@ pub const CATS: [Cat; 6] = [
 
 macro_rules! l {
     ($s:expr, $t:expr, $m:expr, [$($p:expr),*]) => {
-        PreL { stack: $s, ty: $t, mode: $m, p: &[$($p),*], g: &[] }
+        PreL { stack: $s, ty: $t, mode: $m, p: &[$($p),*], g: &[], x: &[], mix: 1.0 }
     };
     ($s:expr, $t:expr, $m:expr, [$($p:expr),*], [$($g:expr),*]) => {
-        PreL { stack: $s, ty: $t, mode: $m, p: &[$($p),*], g: &[$($g),*] }
+        PreL { stack: $s, ty: $t, mode: $m, p: &[$($p),*], g: &[$($g),*], x: &[], mix: 1.0 }
+    };
+    // 0.5.1: extras and LAYER MIX
+    ($s:expr, $t:expr, $m:expr, [$($p:expr),*], x [$($x:expr),*], mix $mx:expr) => {
+        PreL { stack: $s, ty: $t, mode: $m, p: &[$($p),*], g: &[], x: &[$($x),*], mix: $mx }
+    };
+    ($s:expr, $t:expr, $m:expr, [$($p:expr),*], mix $mx:expr) => {
+        PreL { stack: $s, ty: $t, mode: $m, p: &[$($p),*], g: &[], x: &[], mix: $mx }
+    };
+    ($s:expr, $t:expr, $m:expr, [$($p:expr),*], [$($g:expr),*], mix $mx:expr) => {
+        PreL { stack: $s, ty: $t, mode: $m, p: &[$($p),*], g: &[$($g),*], x: &[], mix: $mx }
     };
 }
+pub const NPRESETS: usize = 79;
 // ops: 0 FOLLOW, 1 RING, 2 DUCK, 3 BITS, 4 BEND, 5 VOCODE, 6 CATCH
-pub static PRESETS: [Preset; 29] = [
+pub static PRESETS: [Preset; NPRESETS] = [
     Preset { cat: 0, name: "DISC ECHO", l: &[l!(0, "DISC", 0, [0.5, 0.55, 0.1, 0.05])], k: &[] },
     Preset { cat: 0, name: "DIRTY DOTTED", l: &[l!(0, "DISC", 2, [0.7, 0.6, 0.25, 0.5]), l!(0, "PIT", 0, [0.45, 0.3, 0.2, 0.3])], k: &[(1, 0, 0, 2, 0.3)] },
     Preset { cat: 0, name: "SEEK GLIDE", l: &[l!(0, "DISC", 3, [0.45, 0.65, 0.4, 0.1]), l!(0, "PHASE", 3, [0.2, 0.3, 0.3, 0.2])], k: &[(1, 0, 0, 0, 0.5)] },
@@ -793,6 +815,78 @@ pub static PRESETS: [Preset; 29] = [
     Preset { cat: 5, name: "BURNT ROLLS", l: &[l!(0, "GRAB", 0, [0.5, 0.66, 0.3, 0.4, 0.3, 0.9], [2, 0, 1, 0, 4, 0, 0, 1, 2, 0, 1, 0, 3, 3, 0, 0]), l!(0, "BURN", 1, [0.5, 0.6, 0.5, 0.4, 0.5, 0.6])], k: &[(0, 3, 1, 1, 0.5)] },
     Preset { cat: 5, name: "GRAB FLANGE", l: &[l!(0, "GRAB", 0, [0.75, 0.33, 0.1, 0.55, 0.2, 0.8], [1, 0, 2, 0, 1, 0, 0, 3, 1, 0, 2, 0, 0, 0, 4, 0]), l!(0, "PHASE", 1, [0.35, 0.7, 0.4, 0.6, 0.4, 0.5])], k: &[(0, 0, 1, 1, 0.5)] },
     Preset { cat: 5, name: "TALKING ROLLS", l: &[l!(0, "GRAB", 0, [0.65, 0.33, 0.25, 0.5, 0.25, 0.85]), l!(0, "PIT", 6, [0.3, 0.6, 0.7, 0.4, 0.2, 0.9]), l!(1, "DISC", 0, [0.5, 0.45, 0.1, 0.1, 0.5, 0.5])], k: &[(0, 0, 1, 0, 0.6)] },
+    // ---- 0.5.1: more presets for every type (old ones keep their place)
+    // DELAY
+    Preset { cat: 0, name: "TAPE QUARTER", l: &[l!(0, "DISC", 0, [0.6, 0.5, 0.25, 0.3, 0.3, 0.4]), l!(0, "PIT", 0, [0.7, 0.15, 0.1, 0.2, 0.3, 0.5])], k: &[] },
+    Preset { cat: 0, name: "DUB SEND", l: &[l!(0, "DISC", 2, [0.7, 0.7, 0.2, 0.4, 0.6, 0.3], mix 0.6), l!(0, "PIT", 4, [0.25, 0.2, 0.1, 0.1, 0.1, 0.8])], k: &[] },
+    Preset { cat: 0, name: "SLAPBACK", l: &[l!(0, "DISC", 1, [0.1, 0.15, 0.05, 0.05, 0.2, 0.7])], k: &[] },
+    Preset { cat: 0, name: "MINIDISC MEMORY", l: &[l!(0, "DISC", 1, [0.55, 0.6, 0.15, 0.35, 0.5, 0.55]), l!(0, "SMEAR", 1, [0.5, 0.3, 0.1, 0.3, 0.5, 0.5], mix 0.4)], k: &[] },
+    Preset { cat: 0, name: "OCTAVE ECHO", l: &[l!(0, "DISC", 0, [0.5, 0.55, 0.1, 0.1, 0.5, 0.5]), l!(0, "LOOP", 1, [0.3, 0.4, 0.1, 0.2, 0.5, 0.4], mix 0.6)], k: &[] },
+    Preset { cat: 0, name: "ROOM TAPS", l: &[l!(0, "DISC", 0, [0.25, 0.35, 0.1, 0.1, 0.8, 0.6]), l!(1, "DISC", 0, [0.65, 0.35, 0.1, 0.15, 0.3, 0.4], mix 0.7)], k: &[] },
+    Preset { cat: 0, name: "LO-FI SPLASH", l: &[l!(0, "DISC", 2, [0.45, 0.6, 0.35, 0.7, 0.5, 0.25]), l!(0, "BURN", 2, [0.3, 0.5, 0.4, 0.3, 0.4, 0.4], mix 0.5)], k: &[] },
+    Preset { cat: 0, name: "FROZEN TAIL", l: &[l!(0, "DISC", 0, [0.8, 0.85, 0.1, 0.2, 0.6, 0.4]), l!(0, "SMEAR", 0, [0.5, 0.5, 0.6, 0.5, 0.5, 0.5], mix 0.5)], k: &[] },
+    Preset { cat: 0, name: "DUCKED ECHO", l: &[l!(0, "PIT", 0, [0.9, 0.1, 0.1, 0.1, 0.1, 0.2]), l!(1, "DISC", 0, [0.55, 0.6, 0.1, 0.15, 0.5, 0.5])], k: &[(0, 2, 1, 1, 0.7)] },
+    // MOTION
+    Preset { cat: 1, name: "SLOW PHASER", l: &[l!(0, "PHASE", 0, [0.15, 0.6, 0.5, 0.4, 0.3, 0.5])], k: &[] },
+    Preset { cat: 1, name: "TRIANGLE FLANGE", l: &[l!(0, "PHASE", 1, [0.3, 0.65, 0.4, 0.6, 0.4, 0.5], x [0.333, 0.0], mix 1.0)], k: &[] },
+    Preset { cat: 1, name: "BAR SWEEP", l: &[l!(0, "PHASE", 0, [0.5, 0.7, 0.6, 0.5, 0.4, 0.5], x [0.0, 0.5], mix 1.0)], k: &[] },
+    Preset { cat: 1, name: "DICE WOBBLE", l: &[l!(0, "PHASE", 3, [0.4, 0.6, 0.4, 0.3, 0.6, 0.5], x [0.667, 0.0], mix 1.0)], k: &[] },
+    Preset { cat: 1, name: "STEP PHASER", l: &[l!(0, "PHASE", 0, [0.5, 0.7, 0.6, 0.6, 0.5, 0.5], x [1.0, 0.833], mix 1.0)], k: &[] },
+    Preset { cat: 1, name: "AUTO WAH", l: &[l!(0, "PIT", 1, [0.35, 0.45, 0.7, 0.1, 0.75, 0.85])], k: &[] },
+    Preset { cat: 1, name: "TALK BOX", l: &[l!(0, "PIT", 6, [0.4, 0.5, 0.6, 0.5, 0.8, 0.8]), l!(0, "PHASE", 3, [0.2, 0.3, 0.3, 0.2, 0.3, 0.5], mix 0.5)], k: &[] },
+    Preset { cat: 1, name: "WIDE CHORUS", l: &[l!(0, "DISC", 0, [0.02, 0.05, 0.7, 0.05, 0.9, 0.6], mix 0.7), l!(1, "PHASE", 1, [0.2, 0.3, 0.2, 0.1, 0.9, 0.4], mix 0.6)], k: &[] },
+    Preset { cat: 1, name: "SWIRL ECHO", l: &[l!(0, "DISC", 0, [0.45, 0.55, 0.15, 0.1, 0.6, 0.5]), l!(0, "PHASE", 2, [0.3, 0.6, 0.5, 0.4, 0.6, 0.5])], k: &[] },
+    // SPACE
+    Preset { cat: 2, name: "LADDER SWEEP", l: &[l!(0, "PIT", 5, [0.3, 0.6, 0.5, 0.6, 0.6, 0.9])], k: &[] },
+    Preset { cat: 2, name: "VOWEL DRIFT", l: &[l!(0, "PIT", 6, [0.5, 0.6, 0.2, 0.8, 0.7, 0.8])], k: &[] },
+    Preset { cat: 2, name: "MORPH FILTER", l: &[l!(0, "PIT", 7, [0.5, 0.55, 0.6, 0.5, 0.8, 0.8])], k: &[] },
+    Preset { cat: 2, name: "SHIMMER", l: &[l!(0, "DISC", 0, [0.7, 0.7, 0.2, 0.1, 0.7, 0.6]), l!(0, "LOOP", 0, [0.8, 0.6, 0.1, 0.2, 0.6, 0.6], mix 0.4), l!(1, "SMEAR", 1, [0.6, 0.6, 0.3, 0.5, 0.5, 0.5], mix 0.6)], k: &[] },
+    Preset { cat: 2, name: "FROZEN CLOUD", l: &[l!(0, "SMEAR", 1, [0.5, 0.8, 0.85, 0.6, 0.5, 0.5])], k: &[] },
+    Preset { cat: 2, name: "SPECTRAL SHIFT", l: &[l!(0, "SMEAR", 2, [0.5, 0.5, 0.2, 0.5, 0.6, 0.7])], k: &[] },
+    Preset { cat: 2, name: "COMB TUNNEL", l: &[l!(0, "DISC", 0, [0.6, 0.55, 0.15, 0.1, 0.5, 0.5]), l!(0, "PIT", 2, [0.45, 0.7, 0.3, 0.3, 0.2, 0.7])], k: &[] },
+    Preset { cat: 2, name: "DARK HALL", l: &[l!(0, "SMEAR", 0, [0.25, 0.7, 0.4, 0.6, 0.5, 0.5]), l!(0, "PIT", 0, [0.45, 0.1, 0.1, 0.2, 0.1, 1.0]), l!(1, "DISC", 0, [0.9, 0.7, 0.15, 0.2, 0.7, 0.2], mix 0.7)], k: &[] },
+    Preset { cat: 2, name: "THIN AIR", l: &[l!(0, "PIT", 4, [0.4, 0.3, 0.2, 0.3, 0.6, 0.8]), l!(0, "SMEAR", 1, [0.7, 0.7, 0.4, 0.5, 0.6, 0.5], mix 0.5)], k: &[] },
+    // GLITCH
+    Preset { cat: 3, name: "OCTAVE DROP", l: &[l!(0, "LOOP", 1, [0.1, 0.3, 0.0, 0.2, 0.3, 0.3], mix 0.8)], k: &[] },
+    Preset { cat: 3, name: "REVERSE SLICES", l: &[l!(0, "SCRAMBLE", 1, [0.4, 0.5, 0.3, 0.4, 0.5, 0.2], x [0.0, 0.7], mix 1.0)], k: &[] },
+    Preset { cat: 3, name: "HOLD AND SKIP", l: &[l!(0, "SCRAMBLE", 3, [0.5, 0.4, 0.4, 0.2, 0.5, 0.3])], k: &[] },
+    Preset { cat: 3, name: "XOR CHOPS", l: &[l!(0, "DISC", 0, [0.5, 0.45, 0.1, 0.1, 0.5, 0.5]), l!(0, "SCRAMBLE", 2, [0.35, 0.5, 0.4, 0.3, 0.5, 0.4])], k: &[] },
+    Preset { cat: 3, name: "PITCH STEPS", l: &[l!(0, "LOOP", 3, [0.5, 0.4, 0.2, 0.3, 0.4, 0.4], x [0.0, 0.3], mix 1.0)], k: &[] },
+    Preset { cat: 3, name: "STUTTER GATE", l: &[l!(0, "SCRAMBLE", 0, [0.3, 0.5, 0.7, 0.2, 0.5, 0.8])], k: &[] },
+    Preset {
+        cat: 3,
+        name: "BROKEN PLAYER",
+        l: &[l!(0, "SCRAMBLE", 1, [0.5, 0.4, 0.4, 0.5, 0.4, 0.3], x [0.0, 0.4], mix 1.0), l!(0, "LOOP", 2, [0.5, 0.4, 0.3, 0.4, 0.4, 0.4], mix 0.6), l!(1, "DISC", 2, [0.4, 0.45, 0.3, 0.4, 0.5, 0.4])],
+        k: &[(0, 6, 2, 0, 0.5)],
+    },
+    Preset { cat: 3, name: "SKIP ECHO", l: &[l!(0, "DISC", 0, [0.5, 0.55, 0.1, 0.1, 0.5, 0.5]), l!(0, "SCRAMBLE", 0, [0.4, 0.35, 0.4, 0.2, 0.5, 0.2], mix 0.7)], k: &[] },
+    // DESTROY
+    Preset { cat: 4, name: "FOLD DRIVE", l: &[l!(0, "BURN", 0, [0.6, 0.1, 0.1, 0.1, 0.5, 0.7], x [0.0, 0.3], mix 1.0)], k: &[] },
+    Preset { cat: 4, name: "8-BIT SAMPLER", l: &[l!(0, "BURN", 2, [0.3, 0.6, 0.6, 0.2, 0.4, 0.9])], k: &[] },
+    Preset { cat: 4, name: "CLIP CRUSH", l: &[l!(0, "BURN", 3, [0.75, 0.3, 0.3, 0.3, 0.4, 0.8], x [0.0, 0.5], mix 1.0), l!(0, "PIT", 5, [0.5, 0.4, 0.3, 0.2, 0.3, 0.8])], k: &[] },
+    Preset {
+        cat: 4,
+        name: "MELT DOWN",
+        l: &[l!(0, "BURN", 0, [0.6, 0.4, 0.4, 0.6, 0.4, 0.7]), l!(0, "SMEAR", 2, [0.3, 0.8, 0.4, 0.7, 0.5, 0.6]), l!(1, "LOOP", 1, [0.6, 0.5, 0.5, 0.6, 0.5, 0.5], mix 0.7)],
+        k: &[(0, 0, 1, 2, 0.6), (2, 4, 0, 0, 0.5)],
+    },
+    Preset { cat: 4, name: "BURNT TAPE", l: &[l!(0, "DISC", 2, [0.55, 0.75, 0.4, 0.85, 0.5, 0.3]), l!(0, "BURN", 3, [0.5, 0.3, 0.2, 0.5, 0.4, 0.5], mix 0.6)], k: &[] },
+    Preset { cat: 4, name: "NOISE WALL", l: &[l!(0, "BURN", 1, [0.8, 0.8, 0.7, 0.9, 0.5, 0.6]), l!(0, "SMEAR", 1, [0.5, 0.9, 0.7, 0.8, 0.5, 0.5])], k: &[] },
+    Preset {
+        cat: 4,
+        name: "CORRUPT FILE",
+        l: &[l!(0, "SCRAMBLE", 2, [0.7, 0.7, 0.6, 0.7, 0.6, 0.5], x [0.0, 0.5], mix 1.0), l!(0, "BURN", 1, [0.5, 0.7, 0.6, 0.5, 0.5, 0.6]), l!(1, "LOOP", 3, [0.6, 0.4, 0.6, 0.5, 0.4, 0.6])],
+        k: &[(2, 3, 0, 1, 0.6)],
+    },
+    Preset { cat: 4, name: "PARALLEL DIRT", l: &[l!(0, "BURN", 0, [0.8, 0.3, 0.2, 0.4, 0.5, 1.0], mix 0.4)], k: &[] },
+    // GRAB
+    Preset { cat: 5, name: "OFFBEAT GRAB", l: &[l!(0, "GRAB", 0, [0.6, 0.33, 0.1, 0.5, 0.3, 0.8], [0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0])], k: &[] },
+    Preset { cat: 5, name: "LOUD CATCHER", l: &[l!(0, "GRAB", 2, [0.7, 0.33, 0.2, 0.5, 0.35, 0.8])], k: &[] },
+    Preset { cat: 5, name: "GRAB SCRAMBLE", l: &[l!(0, "GRAB", 0, [0.6, 0.33, 0.2, 0.5, 0.3, 0.8], [1, 0, 1, 0, 2, 0, 0, 1, 1, 0, 3, 0, 1, 0, 0, 2]), l!(0, "SCRAMBLE", 1, [0.4, 0.4, 0.3, 0.4, 0.5, 0.3], mix 0.6)], k: &[] },
+    Preset { cat: 5, name: "OCTAVE GRAB", l: &[l!(0, "GRAB", 0, [0.6, 0.33, 0.1, 0.25, 0.3, 0.85], [1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 2, 0, 1, 0, 0, 0])], k: &[] },
+    Preset { cat: 5, name: "GHOST NOTES", l: &[l!(0, "GRAB", 1, [0.4, 0.66, 0.4, 0.5, 0.6, 0.5], mix 0.5)], k: &[] },
+    Preset { cat: 5, name: "CRUSHED ROLLS", l: &[l!(0, "GRAB", 0, [0.55, 0.66, 0.2, 0.5, 0.3, 0.85], [2, 0, 0, 2, 0, 0, 2, 0, 3, 0, 0, 3, 0, 4, 0, 0]), l!(0, "BURN", 2, [0.3, 0.6, 0.6, 0.2, 0.4, 0.7], mix 0.7)], k: &[] },
+    Preset { cat: 5, name: "GRAB WAH", l: &[l!(0, "GRAB", 0, [0.65, 0.33, 0.15, 0.5, 0.3, 0.85]), l!(0, "PIT", 1, [0.35, 0.45, 0.7, 0.1, 0.75, 0.85])], k: &[(0, 0, 1, 0, 0.6)] },
 ];
 pub const DEFAULT_PRESET: usize = 0;
 
@@ -903,7 +997,7 @@ impl State {
         let seed = (r.f() * 9999.0) as u32;
         let mb = if r.f() < 0.4 { r.n(ty.nmodes()) as u8 } else { mode };
         let mc = Self::corners(&mut r);
-        self.layers.push(Layer { id, ty, stack, mode: [mode.min(ty.nmodes() as u8 - 1), mb], p: [pa, pb], mods: [Route::default(); 6], seed, sync: true, mc, dk: DiscP::default(), gp: grab_pat0(), xa: [0.0; 4], xp: xp0() });
+        self.layers.push(Layer { id, ty, stack, mode: [mode.min(ty.nmodes() as u8 - 1), mb], p: [pa, pb], mods: [Route::default(); 6], seed, sync: true, mc, dk: DiscP::default(), gp: grab_pat0(), xa: [0.0; 4], xp: xp0(), mix: 1.0 });
         Some(id)
     }
 
@@ -947,6 +1041,10 @@ impl State {
         }
         for (j, id) in ids.iter().enumerate() {
             let l = self.find_mut(*id).unwrap();
+            for (k, v) in pr.l[j].x.iter().enumerate().take(4) {
+                l.xa[k] = *v;
+            }
+            l.mix = pr.l[j].mix;
             if l.ty == LType::Grab {
                 let g = pr.l[j].g;
                 if g.len() == 16 {
@@ -1188,6 +1286,7 @@ impl State {
             for v in l.xa.iter_mut() {
                 *v = if v.is_finite() { cl(*v) } else { 0.0 };
             }
+            l.mix = if l.mix.is_finite() { cl(l.mix) } else { 1.0 };
             for m in l.mods.iter_mut() {
                 if m.src as usize > NSRC {
                     m.src = 0;

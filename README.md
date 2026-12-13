@@ -75,6 +75,18 @@ target. DEPTH on the top bar scales all links, and a fill pushes them further.
 and hovering a source draws a cable to the values it moves. All rates sync to
 the host tempo.
 
+## New in 0.5.1: tamer resonance, LAYER MIX, 50 new presets
+
+- **Resonance**: RES on PIT and on the global FILTER rises slower and stops well
+  before the filter whistles by itself; the peak is trimmed a little. Projects
+  from 0.1.3 keep the old curve. Projects from 0.2 to 0.5.0 with a PIT or FILTER
+  sound a bit tamer where RES was high.
+- **LAYER MIX**: every layer has a MIX slider on its title band (also on the
+  ADVANCED pages). 100 = as before, 0 = the layer steps aside. A disc keeps the
+  dry sound and only its echoes get quieter. Host parameter "N-N Mix" (id `sNNmix`).
+- **Presets**: 79 now, about eight more for each category (delay, motion, space,
+  glitch, destroy, grab), some using the ADVANCED extras and LAYER MIX.
+
 ## New in 0.5.0: ADVANCED for every layer
 
 Every layer type now has its ADVANCED page (the big red button on the layer's band).

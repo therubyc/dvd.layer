@@ -211,6 +211,8 @@ pub struct Proc {
     pub gp: [u8; 16],
     /// ADVANCED extras and patterns of this layer (0.5, copied in like gp)
     pub xa: [f32; 4],
+    /// 0.5.1 milder resonance (false for 0.1.3 projects)
+    pub tame: bool,
     pub xp: [i8; 32],
     /// SCRAMBLE: this slice's way (from the pattern), if it came from the pattern, backwards
     smode: u8,
@@ -293,6 +295,7 @@ impl Proc {
             smear: Box::new(Smear::new()),
             gp: crate::state::grab_pat0(),
             xa: [0.0; 4],
+            tame: true,
             xp: [0; 32],
             smode: 0,
             spat: false,
@@ -530,6 +533,7 @@ impl Proc {
 
     fn pit(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8, c: &Ctx) -> [f32; 2] {
         if mode >= 4 {
+            self.filt.tame = self.tame;
             return self.filt.process(x, e, mode, c.t);
         }
         let sr = self.sr;
@@ -545,24 +549,26 @@ impl Proc {
         let f = (40.0 * 500f32.powf(e[0]) * 2f32.powf(oct)).clamp(20.0, sr * 0.45);
         let g = 1.0 + e[4] * 9.0;
         let gn = g.powf(-0.6);
-        let k = 2.0 - 1.94 * e[1];
+        let r = crate::filter::tame_r(e[1], self.tame);
+        let k = 2.0 - 1.94 * r;
+        let rc = crate::filter::res_comp(k, self.tame);
         let gg = (PI * f / sr).tan();
         let mut out = [0.0; 2];
         for ch in 0..2 {
             let xd = (x[ch] * g).tanh() * gn;
             let wet = match mode {
-                0 => self.svf[ch].run(xd, gg, k).0,
+                0 => self.svf[ch].run(xd, gg, k).0 * rc,
                 1 => self.svf[ch].run(xd, gg, k).1 * k * 1.4,
                 2 => {
                     let d = (sr / f.min(4000.0)).clamp(2.0, 4000.0);
-                    let y = xd + self.ring.tap(d, ch) * e[1] * 0.95;
+                    let y = xd + self.ring.tap(d, ch) * r * 0.95;
                     self.comb_lp[ch] += (y - self.comb_lp[ch]) * 0.6;
-                    y * (1.0 - e[1] * 0.45)
+                    y * (1.0 - r * 0.45)
                 }
                 _ => {
                     // HOLLOW: the pit is a quarter wave deep, the reflection cancels
                     let a = ap_coef(f, sr);
-                    let mut v = xd + self.apfb[ch] * e[1] * 0.6;
+                    let mut v = xd + self.apfb[ch] * r * 0.6;
                     for s in 0..4 {
                         let st = &mut self.ap[ch][s];
                         let y = a * v + *st;

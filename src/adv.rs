@@ -126,6 +126,7 @@ pub(super) fn page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: 
     }
     tm(px, (WX + WW - 8 - cw) as f32, (WY + 6) as f32, if ab == 0 { "EDITING CALL A" } else { "EDITING RESPONSE B" }, F::Small, WHITE, Al::R);
     how_button(px, ui, st, WX + WW - 8 - cw - tw("EDITING RESPONSE B", F::Small) - 8, WY + 2);
+    layer_mix(px, ui, st, s, id, WX + WW - 8 - cw - tw("EDITING RESPONSE B", F::Small) - 8 - bw("? HOW IT WORKS", F::Small, 3) - 8, WY + 2);
 
     let e = eps.get(&id).copied().unwrap_or(l.p[ab]);
     // the artwork's ground: the dotted well

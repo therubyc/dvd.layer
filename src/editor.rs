@@ -1297,6 +1297,7 @@ fn selected(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, eps: &HashMa
     tm(px, (x - 2) as f32, (wy + 6) as f32, "VIEW", F::Small, WHITE, Al::R);
     x -= 26;
     tm(px, x as f32, (wy + 6) as f32, if ab == 0 { "EDITING CALL A" } else { "EDITING RESPONSE B" }, F::Small, WHITE, Al::R);
+    layer_mix(px, ui, st, s, l.id, x - tw("EDITING RESPONSE B", F::Small) - 8, wy + 2);
 
     // ---- three group boxes: LAYER | MODE | INTERFERENCE
     let (ry, rh) = (ROW_Y, ROW_H);
@@ -3406,6 +3407,7 @@ fn disc_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, vis: &Vis, 
     }
     tm(px, (wx + ww - 8 - cw) as f32, (wy + 6) as f32, if ab == 0 { "EDITING CALL A" } else { "EDITING RESPONSE B" }, F::Small, WHITE, Al::R);
     how_button(px, ui, st, wx + ww - 8 - cw - tw("EDITING RESPONSE B", F::Small) - 8, wy + 2);
+    layer_mix(px, ui, st, s, id, wx + ww - 8 - cw - tw("EDITING RESPONSE B", F::Small) - 8 - bw("? HOW IT WORKS", F::Small, 3) - 8, wy + 2);
 
     // what plays right now (mods, morph and A/B included) and what you set
     let e = eps.get(&id).copied().unwrap_or(l.p[ab]);
@@ -4316,6 +4318,44 @@ fn how_badge(px: &mut Px, x: i32, y: i32, n: usize, dim: bool) {
 }
 
 /// the HOW IT WORKS switch in the title band of an ADVANCED page
+/// LAYER MIX (0.5.1): a small slider on a layer's title band, right edge at `right`.
+/// returns its left edge
+fn layer_mix(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, id: u32, right: i32, y: i32) -> i32 {
+    let Some(m) = s.find(id).map(|l| l.mix) else { return right };
+    let sw = 44;
+    let lw = tw("MIX", F::Small);
+    let x0 = right - (lw + 4 + sw + 4 + 18);
+    tm(px, x0 as f32, (y + 4) as f32, "MIX", F::Small, WHITE, Al::L);
+    let lx = x0 + lw + 4;
+    let r = hit(ui, ("lmix", id), lx - 2, y, sw + 4, 8);
+    px.hline(lx, lx + sw - 1, y + 4, SOFT);
+    let kx = lx + (m.clamp(0.0, 1.0) * (sw - 4) as f32).round() as i32;
+    px.hline(lx, kx, y + 4, WHITE);
+    px.hline(lx, kx, y + 3, WHITE);
+    px.fill(kx, y + 1, 4, 6, if r.hovered() || r.dragged() { INK } else { WHITE });
+    px.rect(kx, y + 1, 4, 6, INK);
+    tm(px, (lx + sw + 4) as f32, (y + 4) as f32, format!("{}", (m * 100.0).round()), F::Mono, WHITE, Al::L);
+    if r.hovered() {
+        st.help = "LAYER MIX: how much of this layer you hear. 100 = all of it (as before), 0 = the layer steps aside and the sound passes clean. a disc keeps the dry sound and only its echoes get quieter (double click: 100)".into();
+    }
+    let mut nv = None;
+    if r.dragged() || r.clicked() {
+        if let Some(p) = r.interact_pointer_pos() {
+            nv = Some(((p.x / 2.0 - lx as f32) / (sw - 4) as f32).clamp(0.0, 1.0));
+        }
+    }
+    if r.double_clicked() {
+        nv = Some(1.0);
+    }
+    if let Some(v) = nv {
+        if let Some(l) = s.find_mut(id) {
+            l.mix = v;
+        }
+        s.touch();
+    }
+    x0
+}
+
 fn how_button(px: &mut Px, ui: &egui::Ui, st: &mut Ui, right: i32, y: i32) {
     let lab = "? HOW IT WORKS";
     let w = bw(lab, F::Small, 3);
@@ -4472,8 +4512,9 @@ fn filter_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, setter: &
         st.adv = false;
         st.fadv = false;
     }
-    if tgt != FTarget::Global {
+    if let FTarget::Layer(lid) = tgt {
         tm(px, (wx + ww - 8 - cw) as f32, (wy + 6) as f32, if ab == 0 { "EDITING CALL A" } else { "EDITING RESPONSE B" }, F::Small, WHITE, Al::R);
+        layer_mix(px, ui, st, s, lid, wx + ww - 8 - cw - tw("EDITING RESPONSE B", F::Small) - 8, wy + 2);
     }
 
     // ---- the artwork: a cut through the disc, the pits' outline is the curve
@@ -4826,6 +4867,7 @@ fn grab_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, beat: f64, 
         st.adv = false;
     }
     tm(px, (wx + ww - 8 - cw) as f32, (wy + 6) as f32, if ab == 0 { "EDITING CALL A" } else { "EDITING RESPONSE B" }, F::Small, WHITE, Al::R);
+    layer_mix(px, ui, st, s, id, wx + ww - 8 - cw - tw("EDITING RESPONSE B", F::Small) - 8, wy + 2);
 
     let div = GRAB_DIVB[grab_idx(e[1])];
     let stp = (beat / div).floor() as i64;
