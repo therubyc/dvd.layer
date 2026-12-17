@@ -5078,6 +5078,22 @@ fn grab_page(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, beat: f64, 
         }
         x += w + 3;
     }
+    // ---- LOCK (0.5.2): keep one hit for a bar or two
+    let lk = s.find(id).map(|l| l.xa[0]).unwrap_or(0.0);
+    let li = crate::state::grab_lock_idx(lk);
+    let mut x = x + 14;
+    tm(px, x as f32, (my + 4) as f32, "LOCK", F::Tiny, INK, Al::L);
+    x += 26;
+    for (k, lab) in ["OFF", "1 BAR", "2 BARS"].iter().enumerate() {
+        let w = 40;
+        if btn(px, ui, st, &format!("glock{k}"), x, my, w, 11, lab, if li == k { Sty::ChipRed } else { Sty::Chip }, crate::state::xtra(&l)[0].1).clicked() {
+            if let Some(lm) = s.find_mut(id) {
+                lm.xa[0] = k as f32 / 2.0;
+            }
+            s.touch();
+        }
+        x += w + 3;
+    }
 
     // ---- four drag tiles: SIZE, PITCH, DECAY, MIX
     let (ty0, th) = (wy + 240, 124);

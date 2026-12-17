@@ -75,6 +75,24 @@ target. DEPTH on the top bar scales all links, and a fill pushes them further.
 and hovering a source draws a cable to the values it moves. All rates sync to
 the host tempo.
 
+## New in 0.5.2: GRAB and LOOP play on the grid
+
+Measured with `examples/behave.rs` (fixed test sounds at 126 BPM, see the comment
+at the top of that file). Projects from 0.1.3 keep the old LOOP bit for bit.
+
+- **LOOP** slices now start on the grid (JITTER and REACH move them by whole
+  1/16 steps), the slice before crossfades out instead of leaving a 4 ms hole,
+  and the first hit of a slice keeps its attack. Replayed clicks on the 1/16
+  grid: 0 % before, 100 % now. Presets with a LOOP sound a little different.
+- **LOOP HOLD** (ADVANCED, host param "Extra 3"): one grab replays for 2, 4, 8
+  or 16 slices, so a loop really loops. OFF = a new grab every slice (as before).
+- **GRAB** listens for hits below about 1.5 kHz, so it stops catching hi-hats
+  (45 % of the strikes before, 0 % now), finds where a hit really starts (up to
+  10 ms back), no longer triggers twice inside one long kick, and works the same
+  on quiet tracks (-24 dB) as on loud ones.
+- **GRAB LOCK** (ADVANCED, next to GRABS, host param "Extra 1"): keep one hit for
+  a bar or two bars instead of taking the latest hit on every step.
+
 ## New in 0.5.1: tamer resonance, LAYER MIX, 50 new presets
 
 - **Resonance**: RES on PIT and on the global FILTER rises slower and stops well

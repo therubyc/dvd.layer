@@ -44,6 +44,16 @@ pub fn grab_step(pat: &[u8; 16], st: i64, r: f32, seed: i64) -> (u8, bool) {
         (pat[i].min(GRAB_MAX), false)
     }
 }
+/// LOOP HOLD (0.5.2): how many slices replay one grab
+pub const LOOP_HOLD: [u8; 5] = [1, 2, 4, 8, 16];
+pub fn loop_hold_idx(v: f32) -> usize {
+    qidx(v, 5)
+}
+/// GRAB LOCK (0.5.2): bars one grabbed hit is kept (0 = a new hit every step)
+pub const GRAB_LOCK: [u8; 3] = [0, 1, 2];
+pub fn grab_lock_idx(v: f32) -> usize {
+    qidx(v, 3)
+}
 pub fn grab_pat0() -> [u8; 16] {
     [1, 0, 0, 2, 0, 0, 1, 0, 0, 0, 3, 0, 1, 0, 4, 0]
 }
@@ -389,7 +399,9 @@ pub fn xtra(l: &Layer) -> &'static [(&'static str, &'static str)] {
         LType::Loop => &[
             ("NOTES", "NOTES: left = the mode picks the pitch (as before), right = your 8 notes play, one per slice"),
             ("REACH", "REACH: how far back the slice is grabbed (up to two beats more)"),
+            ("HOLD", "HOLD: one grab replays for 2, 4, 8 or 16 slices (OFF = a new grab every slice)"),
         ],
+        LType::Grab => &[("LOCK", "LOCK: keep one grabbed hit for a bar or two (OFF = every step takes the latest hit)")],
         LType::Burn => &[
             ("OWN CURVE", "OWN CURVE: left = the mode's curve, right = the curve you drew"),
             ("PRE CUT", "PRE CUT: cuts the lows before the burn, so it stays tight"),

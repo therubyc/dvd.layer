@@ -544,8 +544,12 @@ fn looper(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, l: &Layer, e: 
     let sd = id as i64 * 31 + 7;
     let (semis, from_pat) = loop_semis(seg, e, mode, &l.xa, &l.xp, id);
     let rate = 2f32.powf(semis / 12.0);
-    let rev = (mode == 2) ^ (hash(seg, 4, sd) < e[3] * 0.8);
-    let jit_b = hash(seg, 3, sd) as f64 * e[2] as f64 * len_b * 2.0 + l.xa[1] as f64 * 2.0;
+    // the same group and grid steps as the sound (HOLD, JITTER on the grid)
+    let hn = crate::state::LOOP_HOLD[crate::state::loop_hold_idx(l.xa[2])] as i64;
+    let grp = seg.div_euclid(hn);
+    let rev = (mode == 2) ^ (hash(grp, 4, sd) < e[3] * 0.8);
+    let q = len_b.min(0.25);
+    let jit_b = ((hash(grp, 3, sd) as f64 * e[2] as f64 * len_b * 2.0 + l.xa[1] as f64 * 2.0) / q).round() * q + (seg - grp * hn) as f64 * len_b;
 
     // ---- the artwork, top: the track of the last two bars, the slice grabbed from it
     let (tx, ty, tww, th) = (AX + 6, AY + 22, AW - 12, 104);
@@ -608,7 +612,7 @@ fn looper(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, l: &Layer, e: 
             px.tone(x + 2, yy - 3, colw - 6, 6, 0.5, if now { RED } else { INK });
             px.rect(x + 2, yy - 3, colw - 6, 6, if now { RED } else { INK });
         }
-        let back = (mode == 2) ^ (hash(sg, 4, sd) < e[3] * 0.8);
+        let back = (mode == 2) ^ (hash(sg.div_euclid(hn), 4, sd) < e[3] * 0.8);
         tm(px, (x + colw / 2 - 2) as f32, (ny + nh - 6) as f32, format!("{}{:+}", if back { "◂" } else { "" }, sm), F::Micro, if now { RED } else { TXT2 }, Al::C);
         if now {
             px.rect(x, ny + 2, colw - 2, nh - 4, RED);
@@ -699,9 +703,28 @@ fn looper(px: &mut Px, ui: &egui::Ui, st: &mut Ui, s: &mut State, l: &Layer, e: 
         "UP, DOWN and OTP use PITCH, STEP picks a new interval",
         "every slice, or your 8 notes play one per slice.",
         "DIR reads slices backwards, JITTER and REACH grab",
-        "them from further back. FADE and GRAIN shape them",
+        "them from further back (on the grid). HOLD replays",
+        "one grab for 2..16 slices. FADE and GRAIN shape them",
     ]);
-    xtile(px, ui, st, s, l, 1, RX0, ry, RW, 56, &format!("+{:.2} BEAT", rv * 2.0), &mut |px, x, y, w, h| {
+    let hw = (RW - 4) / 2;
+    let hv = l.xa[2];
+    let hn = crate::state::LOOP_HOLD[crate::state::loop_hold_idx(hv)];
+    xtile(px, ui, st, s, l, 2, RX0 + hw + 4, ry, hw, 56, &if hn <= 1 { "OFF".to_string() } else { format!("×{hn}") }, &mut |px, x, y, w, h| {
+        // one grab (red) and the slices that replay it
+        let n = hn.max(1) as i32;
+        let cw = ((w - 4) / 16).max(2);
+        for i in 0..16 {
+            let xx = x + 2 + i * cw;
+            let first = i % n == 0;
+            if first {
+                px.fill(xx, y + 4, cw - 1, h - 8, RED);
+            } else {
+                px.tone(xx, y + 4, cw - 1, h - 8, 0.5, RED);
+                px.rect(xx, y + 4, cw - 1, h - 8, RED);
+            }
+        }
+    });
+    xtile(px, ui, st, s, l, 1, RX0, ry, hw, 56, &format!("+{:.2} BEAT", rv * 2.0), &mut |px, x, y, w, h| {
         // how far back the slice is grabbed: a bracket moving left from NOW
         px.hline(x, x + w - 1, y + h / 2, LGREY);
         let back = (rv * (w as f32 * 0.7)) as i32;
