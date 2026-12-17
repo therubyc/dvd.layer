@@ -238,6 +238,25 @@ pub struct Proc {
     g_live: bool,
     g_lg: f32,
     g_ref: f32,
+    // 0.5.2 LOOP: the head of the slice before keeps sounding for the crossfade
+    xf_pos: f64,
+    xf_rate: f64,
+    xf_rev: bool,
+    xf_g: f32,
+    xf_n: f64,
+    lp_g: f32,
+    lp_cont: bool,
+    /// HOLD: the slice group that shares one grab, where that grab ends
+    hold_grp: i64,
+    hold_n: i64,
+    hold_end: f64,
+    // 0.5.2 GRAB: the detector listens below the hats; LOCK keeps one hit per period
+    g_lp: [f32; 2],
+    g_lock: f64,
+    g_lper: i64,
+    /// a hit re-arms the detector only once it has died down (no second trigger inside a long kick)
+    g_arm: bool,
+    g_opk: f32,
 }
 
 impl Proc {
@@ -316,6 +335,21 @@ impl Proc {
             g_live: false,
             g_lg: 1.0,
             g_ref: 0.0,
+            xf_pos: 0.0,
+            xf_rate: 1.0,
+            xf_rev: false,
+            xf_g: 0.0,
+            xf_n: 0.0,
+            lp_g: 0.0,
+            lp_cont: false,
+            hold_grp: i64::MIN,
+            hold_n: 1,
+            hold_end: 0.0,
+            g_lp: [0.0; 2],
+            g_lock: -1.0,
+            g_lper: i64::MIN,
+            g_arm: true,
+            g_opk: 0.0,
         }
     }
 
@@ -356,6 +390,14 @@ impl Proc {
         self.g_beat = i64::MIN;
         self.g_step = i64::MIN;
         self.g_cnt = 0;
+        self.xf_n = 0.0;
+        self.lp_g = 0.0;
+        self.hold_grp = i64::MIN;
+        self.g_lp = [0.0; 2];
+        self.g_lock = -1.0;
+        self.g_lper = i64::MIN;
+        self.g_arm = true;
+        self.g_opk = 0.0;
         self.pre_lp = [0.0; 2];
         self.spat = false;
         self.srev = false;
@@ -520,6 +562,7 @@ impl Proc {
                 let wet = self.smear.process(x, e, mode);
                 [x[0] + wet[0] * 0.75, x[1] + wet[1] * 0.75]
             }
+            LType::Loop if self.tame => self.looper2(x, e, mode, c),
             LType::Loop => self.looper(x, e, mode, c),
             LType::Scramble => self.scramble(x, e, mode, c),
             LType::Burn => self.burn(x, e, mode),
@@ -623,6 +666,92 @@ impl Proc {
         [s[0] * g, s[1] * g]
     }
 
+    /// LOOP since 0.5.2 (0.1.3 projects keep `looper`): slices start on the
+    /// grid, the slice before crossfades out instead of leaving a gap, the
+    /// new slice keeps its attack, and HOLD replays one grab for 2..16 slices.
+    fn looper2(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8, c: &Ctx) -> [f32; 2] {
+        let sr = self.sr as f64;
+        let len_b = 2f64.powi((e[1] * 5.0).round() as i32 - 4);
+        let seg = (c.beat / len_b).floor() as i64;
+        let xfl = 0.0015 * sr;
+        if seg != self.seg {
+            let first = self.seg == i64::MIN;
+            if !first {
+                // the old head plays on and fades (no hole between slices)
+                self.xf_pos = self.pos;
+                self.xf_rate = self.rate;
+                self.xf_rev = self.rev;
+                self.xf_g = self.lp_g;
+                self.xf_n = xfl;
+            }
+            self.seg = seg;
+            let sd = self.id as i64 * 31 + 7;
+            let semis = loop_semis(seg, e, mode, &self.xa, &self.xp, self.id).0;
+            self.rate = 2f64.powf(semis as f64 / 12.0);
+            self.seg_len = (len_b * c.spb).max(64.0);
+            self.seg_t = (c.beat - seg as f64 * len_b) * c.spb;
+            // HOLD: n slices share one grab (fewer if the disc is too short for it)
+            let mut n = crate::state::LOOP_HOLD[crate::state::loop_hold_idx(self.xa[2])] as i64;
+            let room = self.ring.len() as f64 * 0.85;
+            while n > 1 && (n as f64 + 4.0) * self.seg_len * self.rate.max(1.0) + 2.0 * c.spb > room {
+                n /= 2;
+            }
+            let grp = seg.div_euclid(n);
+            let (h1, h2) = (hash(grp, 3, sd), hash(grp, 4, sd));
+            self.rev = (mode == 2) ^ (h2 < e[3] * 0.8);
+            if grp != self.hold_grp || n != self.hold_n {
+                self.hold_grp = grp;
+                self.hold_n = n;
+                // JITTER and REACH move the grab by whole grid steps
+                let mut jit = h1 as f64 * e[2] as f64 * self.seg_len * 2.0;
+                if self.xa[1] > 0.0 {
+                    jit += (self.xa[1] as f64 * 2.0 * c.spb).min(self.ring.len() as f64 * 0.3);
+                }
+                let q = len_b.min(0.25) * c.spb;
+                jit = (jit / q).round() * q;
+                // measured from the grid line, not from where this block began
+                self.hold_end = self.ring.wc as f64 - self.seg_t - jit;
+            }
+            // 0.5 ms of run-up, so the slice's first transient lands after the fade in
+            let run = 0.0005 * sr * self.rate;
+            let start = if self.rev { self.hold_end + run } else { self.hold_end - self.seg_len * self.rate - run };
+            self.pos = start + if self.rev { -self.seg_t * self.rate } else { self.seg_t * self.rate };
+            // the new slice simply goes on where the old head is: no crossfade
+            // (two heads on the same audio would add up to a bump)
+            self.lp_cont = !first && self.rev == self.xf_rev && (self.rate - self.xf_rate).abs() < 1e-9 && (self.pos - self.xf_pos).abs() < 1.5;
+            if first || self.lp_cont {
+                self.xf_n = 0.0;
+            }
+        }
+        let ph = (self.seg_t / self.seg_len).clamp(0.0, 1.0) as f32;
+        let s = self.ring.abs(self.pos);
+        self.pos += if self.rev { -self.rate } else { self.rate };
+        // the new slice comes in within 0.25 ms (keeps its attack), the old one leaves in 1.5 ms
+        let sm = |w: f64| {
+            let w = w.clamp(0.0, 1.0) as f32;
+            w * w * (3.0 - 2.0 * w)
+        };
+        let win = if self.lp_cont { 1.0 } else { sm(self.seg_t / (0.00025 * sr)) };
+        self.seg_t += 1.0;
+        let fade = 1.0 - e[4] * 0.85 * ph;
+        let pieces = 2.0 + (e[5] * 14.0).floor();
+        let gt = if e[5] >= 0.08 && ((ph * pieces).floor() as i32) % 2 == 1 { 0.15 } else { 1.0 };
+        self.gr += (gt - self.gr) * (1.0 / (0.001 * self.sr));
+        let g = fade * self.gr;
+        self.lp_g = g;
+        let mut y = [s[0] * g * win, s[1] * g * win];
+        if self.xf_n > 0.0 {
+            let w = sm(self.xf_n / xfl) * self.xf_g;
+            let o = self.ring.abs(self.xf_pos);
+            self.xf_pos += if self.xf_rev { -self.xf_rate } else { self.xf_rate };
+            y[0] += o[0] * w;
+            y[1] += o[1] * w;
+            self.xf_n -= 1.0;
+        }
+        self.ring.push(x);
+        y
+    }
+
     fn scramble(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8, c: &Ctx) -> [f32; 2] {
         let sr = self.sr as f64;
         // SLICE only takes effect at the next slice edge, so a mod or link
@@ -705,29 +834,74 @@ impl Proc {
         [(x[0] * (1.0 - g) + v[0] * g) * self.gate_g, (x[1] * (1.0 - g) + v[1] * g) * self.gate_g]
     }
 
+    /// GRAB: where the current step reads from (absolute ring position; tests)
+    pub fn grab_src(&self) -> f64 {
+        self.g_src
+    }
+
+    /// GRAB: where the hit really began. The detector fires a few ms into the
+    /// hit; look back (up to 10 ms) for the last quiet millisecond before it
+    fn hit_start(&self, wc: f64) -> f64 {
+        let blk = (0.001 * self.sr as f64).max(8.0);
+        let pk = |from: f64| -> f32 {
+            let mut m = 0.0f32;
+            let mut p = from;
+            while p < from + blk {
+                let v = self.ring.abs(p.floor());
+                m = m.max(v[0].abs()).max(v[1].abs());
+                p += 1.0;
+            }
+            m
+        };
+        let now = pk(wc - blk);
+        let mut p = wc - blk;
+        for _ in 0..10 {
+            let q = p - blk;
+            if pk(q) < now * 0.12 {
+                return p - 0.0005 * self.sr as f64;
+            }
+            p = q;
+        }
+        wc - 0.002 * self.sr as f64
+    }
+
     /// GRAB: catch a hit, play it back on the 16 steps (a step can ratchet)
     fn grab(&mut self, x: [f32; 2], e: &[f32; 6], mode: u8, c: &Ctx) -> [f32; 2] {
         let sr = self.sr as f64;
         let k48 = 48000.0 / self.sr;
         let wc = self.ring.wc as f64;
-        // the hit detector: a fast envelope jumps over a slow one
-        let a = x[0].abs().max(x[1].abs());
+        // the hit detector: a fast envelope jumps over a slow one. Since 0.5.2 it
+        // listens below about 1.5 kHz, so hi-hats rarely count as hits, and its
+        // floor sits at -56 dB, so quiet tracks are caught like loud ones
+        let lpa = 1.0 - (-TAU * 1500.0 / self.sr).exp();
+        self.g_lp[0] += (x[0] - self.g_lp[0]) * lpa;
+        self.g_lp[1] += (x[1] - self.g_lp[1]) * lpa;
+        let a = self.g_lp[0].abs().max(self.g_lp[1].abs());
         self.g_fast += (a - self.g_fast) * if a > self.g_fast { 0.3 } else { 0.0015 * k48 };
         self.g_slow += (a - self.g_slow) * 0.00014 * k48;
         self.g_cool += 1.0;
-        let pre = 0.002 * sr;
         let mut onset = false;
         // only hits that matter: louder than about half of the last beat's loudest
         self.g_ref = (self.g_ref * (1.0 - 1.0 / (2.0 * c.spb.max(1.0))) as f32).max(self.g_fast);
-        if self.g_fast > self.g_slow * 1.9 + 0.012 && self.g_fast > self.g_ref * 0.45 && self.g_cool > 0.06 * sr {
+        let mut start = wc - 0.002 * sr;
+        if !self.g_arm {
+            self.g_opk = self.g_opk.max(self.g_fast);
+            if self.g_fast < self.g_opk * 0.35 {
+                self.g_arm = true;
+            }
+        }
+        if self.g_arm && self.g_fast > self.g_slow * 1.9 + 0.0015 && self.g_fast > self.g_ref * 0.45 && self.g_cool > 0.06 * sr {
             self.g_cool = 0.0;
+            self.g_arm = false;
+            self.g_opk = self.g_fast;
             onset = true;
+            start = self.hit_start(wc);
             match mode {
-                0 => self.g_hit = wc - pre,
+                0 => self.g_hit = start,
                 2 => {
                     if self.g_fast > self.g_pk * 0.92 || self.g_hit < 0.0 {
                         self.g_pk = self.g_fast;
-                        self.g_hit = wc - pre;
+                        self.g_hit = start;
                     }
                 }
                 _ => {}
@@ -757,15 +931,35 @@ impl Proc {
             self.g_age = 0.0;
             self.g_live = false;
             self.g_src = self.g_hit.max(wc - self.ring.len() as f64 * 0.9);
+            // LOCK: one hit for the whole bar (or two); a new one at the period's start
+            let lock = crate::state::GRAB_LOCK[crate::state::grab_lock_idx(self.xa[0])] as f64;
+            if lock > 0.0 {
+                let per = (c.beat / (4.0 * lock)).floor() as i64;
+                if per != self.g_lper || self.g_lock < wc - self.ring.len() as f64 * 0.85 {
+                    self.g_lper = per;
+                    self.g_lock = self.g_src;
+                }
+                self.g_src = self.g_lock;
+            } else {
+                self.g_lper = i64::MIN;
+            }
         }
         // a hit right at the start of a step: that hit is the first strike
         // (it plays live) and the ratchet repeats it
-        if onset && mode != 1 && self.g_cnt > 0 && self.g_t < 0.025 * sr && self.g_t < step_s / self.g_cnt as f64 * 0.5 {
+        let locked = self.xa[0] > 0.17;
+        let lock_first = locked && self.g_t < 0.025 * sr && {
+            let lock = crate::state::GRAB_LOCK[crate::state::grab_lock_idx(self.xa[0])] as f64;
+            ((c.beat / (4.0 * lock)).fract() * 4.0 * lock) < GRAB_DIVB[grab_idx(e[1])] + 1e-9
+        };
+        if onset && mode != 1 && self.g_cnt > 0 && self.g_t < 0.025 * sr && self.g_t < step_s / self.g_cnt as f64 * 0.5 && (!locked || lock_first) {
             self.g_live = true;
-            if mode == 2 && self.g_hit != wc - pre {
+            if mode == 2 && self.g_hit != start {
                 // LOUD keeps its loud hit, but a new hit still plays through
             } else {
-                self.g_src = wc - pre;
+                self.g_src = start;
+                if locked {
+                    self.g_lock = start;
+                }
             }
         }
         let mut v = [0.0f32; 2];
@@ -787,6 +981,9 @@ impl Proc {
             let w = sm((off / fl).min((len - off) / fl));
             let amp = (1.0 - e[4] * 0.85).powi(n as i32) * (1.0 - e[4] * 0.6 * (off / len).min(1.0) as f32);
             let s = self.ring.abs(rp);
+            // 0.5.2: the strikes are kicks and snares now (not hats), so they sit
+            // 2 dB lower to keep the presets about as loud as before
+            let amp = amp * 0.8;
             v = [s[0] * w * amp, s[1] * w * amp];
             g = sm((self.g_age / fl).min((step_s - self.g_t) / fl)) * e[5];
             if self.g_live && n == 0.0 {
