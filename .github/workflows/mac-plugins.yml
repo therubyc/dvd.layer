@@ -13,7 +13,7 @@ jobs:
       - name: Build
         run: |
           rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo xtask bundle dvd_layer --release --universal
+          cargo xtask bundle-universal dvd_layer --release
           cd target/bundled
           mkdir plugins
           for bundle in *.vst3 *.clap; do
